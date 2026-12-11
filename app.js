@@ -4,6 +4,16 @@
 // that isn't one of the site's own files.
 (function(){
 
+// ---- Refuse to run inside another site's frame ----
+// Another website could otherwise show this app invisibly and trick you into clicking
+// buttons such as Approve or Turn off. GitHub Pages can't send the header that normally
+// prevents this, so the app checks for itself and stops.
+if(window.top !== window.self){
+  document.documentElement.innerHTML = '';
+  try{ window.top.location = window.self.location.href; }catch(e){}
+  throw new Error('Money Manifest won\'t run inside a frame.');
+}
+
 // ---- Keep the page at exactly the screen's width on iPhone ----
 // iOS zooms in whenever a text box with text smaller than 16px is tapped, and doesn't
 // zoom back out, which leaves the page wider than the screen. maximum-scale=1 stops that.
@@ -28,7 +38,7 @@
 const CFG = window.MM_CONFIG || {};
 const SUPABASE_URL = String(CFG.SUPABASE_URL || '');
 const SUPABASE_PUBLISHABLE_KEY = String(CFG.SUPABASE_PUBLISHABLE_KEY || '');
-const APP_VERSION = '2026.10.03';
+const APP_VERSION = '2026.12.14';
 
 // The public website. Inside the iPhone app, pages such as the privacy policy are opened
 // from here, because the app's own internal addresses can't be opened by iOS.
@@ -41,10 +51,48 @@ const sb = (SUPABASE_URL.startsWith('http') && window.supabase)
   // The earlier "OAuth state parameter missing" failures turned out to be caused by
   // SUPABASE_URL being set to the auth callback URL instead of the bare project URL —
   // unrelated to PKCE vs implicit — so PKCE is safe to use now that that's fixed.
-  ? window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, { auth: { flowType: 'pkce' } })
+  ? window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, { auth: Object.assign({ flowType: 'pkce' }, secureAuthStorage() ? { storage: secureAuthStorage() } : {}) })
   : null;
 
 let session = null;
+
+// In the iPhone, iPad and Mac app, the sign-in session is kept in the Keychain
+// (SecureStorePlugin.swift: this device only, never in backups) rather than the web view's
+// storage. A session saved by an older version is moved across the first time it's read.
+// If the plugin isn't in the app yet, it falls back to the web view's storage as before.
+function secureAuthStorage(){
+  if(secureAuthStorage.done !== undefined) return secureAuthStorage.done;
+  const C = window.Capacitor;
+  const native = !!(C && C.isNativePlatform && C.isNativePlatform());
+  let P = null;
+  try{ P = native && C.registerPlugin ? C.registerPlugin('SecureStore') : null; }catch(e){ P = null; }
+  if(!P){ secureAuthStorage.done = null; return null; }
+  let works = null;   // unknown until the first call
+  const ls = { get:k=>{ try{ return localStorage.getItem(k); }catch(e){ return null; } }, set:(k,v)=>{ try{ localStorage.setItem(k,v); }catch(e){} }, del:k=>{ try{ localStorage.removeItem(k); }catch(e){} } };
+  secureAuthStorage.done = {
+    async getItem(k){
+      if(works !== false){
+        try{
+          const r = await P.get({ key:k }); works = true;
+          if(r && typeof r.value === 'string') return r.value;
+          const old = ls.get(k);
+          if(old !== null){ await P.set({ key:k, value:old }); ls.del(k); }
+          return old;
+        }catch(e){ works = false; }
+      }
+      return ls.get(k);
+    },
+    async setItem(k, v){
+      if(works !== false){ try{ await P.set({ key:k, value:v }); works = true; ls.del(k); return; }catch(e){ works = false; } }
+      ls.set(k, v);
+    },
+    async removeItem(k){
+      ls.del(k);
+      if(works !== false){ try{ await P.remove({ key:k }); }catch(e){ works = false; } }
+    }
+  };
+  return secureAuthStorage.done;
+}
 let household = null; // { id, name, invite_code }
 
 function uuid(){
@@ -61,13 +109,52 @@ function uuid(){
 // here. It hides the app and clears what's on screen, so nothing can be left sitting
 // underneath a panel (where scrolling down would reveal it). The app is shown again only
 // by boot() or a successful Face ID unlock.
+// ---- Branding ----
+// Your logo lives in the website's brand/ folder:
+//   brand/logo.png          for light backgrounds (sign-in, lock and loading screens)
+//   brand/logo-on-dark.png  optional, for the dark sidebar and phone menu bar
+// If only logo.png exists, it's shown on a small white tile in the dark areas. With no
+// logo, nothing changes. Images must come from this site (the security policy blocks
+// images from anywhere else).
+const BRAND = { light:null, dark:null, square:false };
+function probeImage(src){
+  return new Promise(res=>{ const i = new Image(); i.onload = ()=> res(i); i.onerror = ()=> res(null); i.src = src; });
+}
+(async function loadBrand(){
+  const [light, dark] = await Promise.all([probeImage('brand/logo.png'), probeImage('brand/logo-on-dark.png')]);
+  BRAND.light = light ? 'brand/logo.png' : null;
+  BRAND.dark  = dark  ? 'brand/logo-on-dark.png' : null;
+  BRAND.square = !!light && Math.abs(light.naturalWidth - light.naturalHeight) <= 2;
+  applyBrandLogo();
+})();
+function applyBrandLogo(){
+  if(!BRAND.light && !BRAND.dark) return;
+  document.querySelectorAll('.brand-logo-slot').forEach(slot=>{
+    if(slot.querySelector('img')) return;
+    const onDark = slot.dataset.bg === 'dark';
+    const src = onDark ? (BRAND.dark || BRAND.light) : (BRAND.light || BRAND.dark);
+    const img = document.createElement('img');
+    img.src = src; img.alt = 'Money Manifest'; img.className = 'brand-logo';
+    if(onDark && !BRAND.dark) slot.classList.add('chip');
+    if(BRAND.square && src === BRAND.light) img.classList.add('square');
+    slot.appendChild(img);
+    slot.classList.add('has-logo');
+  });
+}
+
 function gate(html){
   const app = document.getElementById('appRoot');
   if(app) app.style.display = 'none';
-  const views = document.getElementById('views');
+  const views = document.getElementById('app');
   if(views) views.innerHTML = '';
+  document.body.classList.remove('sheeton','menu','drawer','ppon');
   if(typeof hideIdleWarning === 'function') hideIdleWarning();
-  document.getElementById('gateRoot').innerHTML = `<div class="gate"><div class="gate-card">${html}</div></div>`;
+  // Same look as the app: the blush gradient behind, soft glass orbs, a frosted card.
+  const dark = document.documentElement.classList.contains('mm-dark');
+  document.getElementById('gateRoot').innerHTML = `<div class="gate"><i class="orb o1"></i><i class="orb o2"></i><i class="orb o3"></i>
+    <div class="gate-card"><div class="gate-head"><div class="brand-logo-slot gate-logo" data-bg="${dark?'dark':'light'}"></div>
+    <svg class="gate-mark" viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="21" class="gm-ring"/><path d="M24 3a21 21 0 0 1 20.2 15.3L24 24z" class="gm-a"/><path d="M44.2 18.3A21 21 0 0 1 33 42.8L24 24z" class="gm-b"/><path d="M33 42.8A21 21 0 0 1 5.4 33.6L24 24z" class="gm-c"/><circle cx="24" cy="24" r="9" class="gm-hole"/></svg></div>${html}</div></div>`;
+  applyBrandLogo();
   window.scrollTo(0, 0);
 }
 
@@ -228,7 +315,8 @@ async function joinHousehold(code){
   if(error || !data){
     const msg = (error && error.message) || '';
     showOnboardError(/No household found/i.test(msg) || !error
-      ? 'No household found with that code. Double-check it and try again.'
+      ? 'That code isn\'t valid. Codes expire after 48 hours and work once, so ask for a new one if needed.'
+      : /already in a household|household is full/i.test(msg) ? msg
       : householdRpcError(error));
     return;
   }
@@ -241,7 +329,934 @@ function showOnboardError(msg){
   if(el) el.innerHTML = `<div class="gate-error">${escapeHtml(msg)}</div>`;
 }
 
-/* ============================= DATA LOADING & SYNC ============================= */
+
+/* ============================= SCREENS (from the approved prototype) ============================= */
+/* ---------- icons: thin 16px line drawings ---------- */
+const ICON={key:'M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7M4 7h8v6.5H4zM8 9.6v1.6',widgets:'M3 3h4.2v4.2H3zM8.8 3H13v4.2H8.8zM3 8.8h4.2V13H3zM8.8 8.8H13V13H8.8z',camera:'M2.5 5.5h2.6l1.1-1.6h3.6l1.1 1.6h2.6v7h-11zM8 7.2a2.1 2.1 0 1 0 0 4.2a2.1 2.1 0 1 0 0-4.2z',habits:'M2.5 13.5h11M3.5 11l3-3.2 2.4 1.8L13 4.5M10.5 4.5H13V7',edit:'M10.8 3.2l2 2L6 12H4v-2zM9.6 4.4l2 2',acct:'M2.5 6.5L8 3l5.5 3.5zM3.5 6.5v5M6 6.5v5M10 6.5v5M12.5 6.5v5M2.5 13h11',home:'M2.5 7.5L8 3l5.5 4.5V13a.5.5 0 0 1-.5.5H9.5V10h-3v3.5H3a.5.5 0 0 1-.5-.5z',map:'M8 2.5a5.5 5.5 0 1 0 5.5 5.5H8zM10 1.5v4.5h4.5A4.5 4.5 0 0 0 10 1.5z',bills:'M4 2.5h8v11l-1.6-1-1.2 1-1.2-1-1.2 1-1.2-1L4 13.5zM6 5.5h4M6 8h4M6 10.5h2.5',spend:'M2 4.5h12v7H2zM2 7h12M4.5 9.5h2.5',pay:'M2.5 5h10a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-10zM2.5 5l7.5-2v2M11 9h.5',save:'M8 2.5a5.5 5.5 0 1 0 0 11a5.5 5.5 0 1 0 0-11zM8 5.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5z',plan:'M2.5 13.5h11M3.5 8h2v4h-2zM7 5.5h2V12H7zM10.5 3h2v9h-2z',whatif:'M5 2.5v8M5 10.5a1.5 1.5 0 1 0 0 3a1.5 1.5 0 1 0 0-3M11 6a1.5 1.5 0 1 0 0-3a1.5 1.5 0 1 0 0 3M11 6c0 3-4 3-6 4.5',flow:'M2.5 8h3.5M6 8l2.5-3.5h5M6 8l2.5 3.5h5M12 3l1.5 1.5L12 6M12 10l1.5 1.5L12 13',setup:'M2.5 4.5h6M11 4.5h2.5M2.5 8h2M7 8h6.5M2.5 11.5h7.5M12.5 11.5h1M9.5 3v3M5.5 6.5v3M11 10v3',plus:'M8 3.5v9M3.5 8h9',minus:'M3.5 8h9',close:'M4 4l8 8M12 4l-8 8',check:'M3.5 8.5l3 3 6-6.5',back:'M10 3.5L5.5 8l4.5 4.5',down:'M8 2.5v8M4.5 7.5L8 11l3.5-3.5M3 13.5h10',up:'M8 11V3M4.5 6L8 2.5 11.5 6M3 13.5h10',panel:'M3.5 2.5h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1zM6 2.5v11',bank:'M2.5 6.5L8 3l5.5 3.5zM3.5 6.5v5M6 6.5v5M10 6.5v5M12.5 6.5v5M2.5 13h11',copy:'M5.5 5.5h7v8h-7zM3.5 10.5v-8h7',clip:'M4 3.5h8v10H4zM6 2.5h4v2H6z',right:'M6 3.5L10.5 8 6 12.5',warn:'M8 2.5l6 10.5H2zM8 6.5v3M8 11.2v.3'};
+const ic=(k,s)=>`<svg class="i" viewBox="0 0 16 16"${s?` style="width:${s}px;height:${s}px"`:''}><path d="${ICON[k]}"/></svg>`;
+const VIEWS=[['home','Home'],['map','Breakdown'],['bills','Bills'],['acct','Accounts'],['spend','Spending'],['habits','Spending habits'],['pay','Pay'],['save','Savings'],['plan','Forecast'],['whatif','What if'],['flow','Flow'],['widgets','Widgets'],['setup','Settings']];
+const VL=Object.fromEntries(VIEWS);
+const CATS={};const PCOL=['#EE8FA8','#F6B79C','#C9B3E3','#A9D6EE'];
+function applyTheme(){const r=document.documentElement;r.classList.toggle('mm-dark',darkMode());r.style.setProperty('color-scheme',darkMode()?'dark':'light','important');}
+const darkMode=()=>S.theme==='dark'||(S.theme==='auto'&&matchMedia('(prefers-color-scheme: dark)').matches);
+const TOPC=()=>({bills:'#EE8FA8',save:'#F6B79C',left:'#F7D7A3'});
+const uid=()=>uuid();
+
+/* ---------- screen state: the household's data plus this device's preferences ---------- */
+const LS=(k,d)=>{try{const v=localStorage.getItem(k);return v===null?d:v;}catch(e){return d;}};
+const LSset=(k,v)=>{try{localStorage.setItem(k,v);}catch(e){}};
+const S={view:'home',hand:LS('mm-hand','right'),theme:LS('mm-theme','light'),collapsed:LS('mm-collapsed','0')==='1',confirm:null,sheet:null,billMode:LS('mm-billmode','cards'),
+ people:[],budgetName:'',expName:'',exp:['expenses','actuals','income','savings','scenarios','categories','people'],
+ accounts:[],earners:[],bills:[],actuals:[],widgetOn:false,favs:[],
+ qa:{a:'',item:'',c:'EXPENSES',date:'',loc:'',files:[],reading:false,note:''},tagFilter:'',month:'',
+ buckets:[],xfer:{freq:{},done:{}},fc:{months:18,inc:0,inf:2},scenarios:[],scenSel:null,
+ flow:{data:'budgeted',mode:'category',sel:'income'},
+ mfa:{state:'idle'},members:null,widgetDevices:null,trash:null,versions:null,resets:[],myReset:null,mfaJustReset:false,bio:{available:false,label:'Face ID or Touch ID'},canScan:false,canRead:false};
+
+/* ---------- helpers and the live app's money rules ---------- */
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const money=(v,d)=>(v<0?'−':'')+'$'+Math.abs(v).toLocaleString('en-AU',{minimumFractionDigits:d||0,maximumFractionDigits:d||0});
+const sum=(a,f)=>a.reduce((t,x)=>t+f(x),0);
+const plural=(n,w,many)=>`${n} ${n===1?w:(many||w+'s')}`;
+const PPM={fortnightly:2,monthly:1},PPY={fortnightly:26,monthly:12};
+const moB=b=>b.f==='yearly'?b.a/12:b.a;                 // bills: monthly or yearly, as in the live app
+const incM=e=>e.pay*PPM[e.f];                            // pay: fortnightly counts as two pays a month
+const incY=e=>e.pay*PPY[e.f];
+const catTotals=(bills=S.bills)=>{const o={};bills.forEach(b=>o[b.c]=(o[b.c]||0)+moB(b));return o;};
+const actTotals=()=>{const o={};monthActs().forEach(a=>o[a.c]=(o[a.c]||0)+a.a);return o;};
+const peopleNames=()=>S.people.map(p=>p.n);
+const shares=b=>{const ps=peopleNames();if(!ps.length)return{};if(ps.includes(b.p))return{[b.p]:1};const o={};ps.forEach(p=>o[p]=1/ps.length);return o;};  // shared bills split evenly
+const bucketSplit=b=>{const ps=peopleNames(),st=b.split||{},custom=ps.some(p=>st[p]!==undefined),o={};ps.forEach(p=>o[p]=custom?(+st[p]||0):100/ps.length);return o;};
+const isCustomSplit=b=>peopleNames().some(p=>b.split&&b.split[p]!==undefined);
+function savingsByPerson(){const t={};peopleNames().forEach(p=>t[p]=0);let un=0;S.buckets.forEach(b=>{const sp=bucketSplit(b);let ps=0;peopleNames().forEach(p=>{t[p]+=b.m*sp[p]/100;ps+=sp[p];});un+=b.m*Math.max(0,100-ps)/100;});return{t,un};}
+function expensesByPerson(){const t={};peopleNames().forEach(p=>t[p]=0);S.bills.forEach(b=>{const sh=shares(b);Object.keys(sh).forEach(p=>t[p]+=moB(b)*sh[p]);});return t;}
+const curMonth=()=>S.month||TODAY.slice(0,7);
+const monthActs=()=>S.actuals.filter(a=>(a.date||'').startsWith(curMonth()));
+const monthLabel=()=>parseYmd(curMonth()+'-01').toLocaleDateString('en-AU',{month:'long',year:'numeric'});
+const T=()=>{const inc=sum(S.earners,incM),bills=sum(S.bills,moB),save=sum(S.buckets,b=>b.m);return{inc,bills,save,left:inc-bills-save,spent:sum(monthActs(),a=>a.a),have:sum(S.buckets,b=>b.start),goal:sum(S.buckets,b=>b.target)}};
+const pColor=(p,i)=>p.c||PCOL[i%PCOL.length];
+const personColor=n=>{const i=S.people.findIndex(p=>p.n===n);return i<0?'#D9C4CC':pColor(S.people[i],i);};
+const accName=id=>(S.accounts.find(a=>a.id===id)||{}).n||'Not assigned';
+const catColor=c=>CATS[c]||defaultCatColor(c);
+const allCats=()=>Array.from(new Set([...Object.keys(CATS),...S.bills.map(b=>b.c),...S.actuals.map(a=>a.c)]));
+const personFreq=p=>{const f=S.xfer.freq[p];if(f)return f;const e=S.earners.find(x=>x.n.toLowerCase()===p.toLowerCase());return e?e.f:'monthly';};
+function transfersByPerson(){const o={};peopleNames().forEach(p=>o[p]={});S.bills.forEach(b=>{if(!b.acc||!S.accounts.some(a=>a.id===b.acc))return;const sh=shares(b);Object.keys(sh).forEach(p=>o[p][b.acc]=(o[p][b.acc]||0)+moB(b)*sh[p]);});return o;}
+let today=new Date();let monthName=today.toLocaleDateString('en-AU',{month:'long'});
+function refreshToday(){today=new Date();monthName=today.toLocaleDateString('en-AU',{month:'long'});TODAY=ymd(today);}
+const light=c=>`color-mix(in srgb,${c} 55%,#fff)`;
+const isDark=c=>{if(!/^#/.test(c))return false;const n=parseInt(c.slice(1),16),r=n>>16,g=n>>8&255,b=n&255;return (0.299*r+0.587*g+0.114*b)<150;};
+const TAU=Math.PI*2;
+const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
+function toast(msg){const t=$('toast');t.textContent=msg;t.classList.add('show');clearTimeout(toast.h);toast.h=setTimeout(()=>t.classList.remove('show'),2800);}
+function setCats(entries){Object.keys(CATS).forEach(k=>delete CATS[k]);entries.forEach(([k,v])=>CATS[k]=v);}
+
+/* Sunburst control: rings sized to scale, tap a segment to zoom in, tap the centre to zoom out */
+function Burst(svg,ctr,cfg){
+ let stack=[cfg.root],segs=[],anim=0,hot=null;
+ const cur=()=>stack[stack.length-1];
+ const val=n=>n.value||0;
+ function layout(node){const out=[];const kids=(node.children||[]).filter(k=>val(k)>0);const tot=sum(kids,val)||1;let a=0;
+  kids.forEach(ch=>{const sp=val(ch)/tot*TAU;out.push({n:ch,d:1,a0:a,a1:a+sp,p:null});
+   const gk=(ch.children||[]).filter(k=>val(k)>0);const t2=sum(gk,val)||1;let b=a;gk.forEach(g=>{const s2=val(g)/t2*sp;out.push({n:g,d:2,a0:b,a1:b+s2,p:ch});b+=s2;});a+=sp;});return out;}
+ function geo(){const W=svg.clientWidth,H=svg.clientHeight,R=Math.min(W,H)/2-2;const f=cfg.radii||[.34,.66,1];const full=!segs.some(x=>x.d===2);return{W,H,cx:W/2,cy:H/2,R,r:[R*f[0],full?R:R*f[1],R*f[2]]};}
+ function arc(g,a0,a1,ri,ro){if(a1-a0>=TAU-1e-3)a1=a0+TAU-1e-3;const p=(a,r)=>`${(g.cx+r*Math.sin(a)).toFixed(2)} ${(g.cy-r*Math.cos(a)).toFixed(2)}`;const L=(a1-a0)>Math.PI?1:0;return `M${p(a0,ro)}A${ro} ${ro} 0 ${L} 1 ${p(a1,ro)}L${p(a1,ri)}A${ri} ${ri} 0 ${L} 0 ${p(a0,ri)}Z`;}
+ function label(g,s,a0,a1,ri,ro,op){const n=s.n;const m=(a0+a1)/2,rm=(ri+ro)/2,len=(a1-a0)*rm,th=ro-ri;
+  const aw=Math.abs(Math.cos(m))*len+Math.abs(Math.sin(m))*th,ah=Math.abs(Math.sin(m))*len+Math.abs(Math.cos(m))*th;
+  const x=g.cx+rm*Math.sin(m),y=g.cy-rm*Math.cos(m);const tc=n.tc||'#3A1F28';
+  let out='';
+  if(n.icon){const lab=th>=44&&len>50;if(len>36&&th>30)out+=`<g transform="translate(${x-11} ${y-(lab?19:11)}) scale(1.375)" stroke="${tc}" fill="none" stroke-width="1" stroke-linecap="round" stroke-linejoin="round" opacity="${op}"><path d="${ICON[n.icon]}"/></g>`;if(lab)out+=`<text x="${x}" y="${y+15}" text-anchor="middle" fill="${tc}" opacity="${op}">${esc(n.label)}</text>`;return out;}
+  let t=n.label;let w=t.length*6.6+10;if(w>aw-4){t=t.split(' ')[0];w=t.length*6.6+10;}if(w>aw-4||ah<20)return '';
+  return `<text x="${x}" y="${y}" text-anchor="middle" dominant-baseline="central" fill="${tc}" opacity="${op}">${esc(t)}</text>`;}
+ function draw(map){const g=geo();if(!g.W)return;let h='',t='';
+  segs.forEach((s,k)=>{const m=map?map(s,g):{a0:s.a0,a1:s.a1,ri:g.r[s.d-1]+(s.d===1?2:1),ro:g.r[s.d],op:1};if(m.op<=0.01||m.a1-m.a0<0.002)return;
+   const fill=s.n.fill||(s.d===2&&!s.n.keep?light(s.n.color):s.n.color);
+   h+=`<path class="seg${hot===k?' hot':''}" data-k="${k}" d="${arc(g,m.a0,m.a1,m.ri,m.ro)}" fill="${fill}" opacity="${m.op}"><title>${esc(s.n.label)} ${s.n.sub?esc(s.n.sub):''}</title></path>`;t+=label(g,s,m.a0,m.a1,m.ri,m.ro,m.op);});
+  svg.innerHTML=h+t;const d=2*g.r[0]-6;ctr.style.width=ctr.style.height=d+'px';}
+ function center(n){const node=n||cur();if(cfg.valueOnly){ctr.innerHTML=`<b class="num">${esc(node.big||'')}</b>`;ctr.setAttribute('aria-label',(!n&&stack.length>1?'Back to '+stack[stack.length-2].label+'. ':'')+node.label+' '+(node.big||''));return;}ctr.innerHTML=`<small>${esc(node.label)}</small>${node.big?`<b class="num">${esc(node.big)}</b>`:''}${!n&&stack.length>1?`<em>${cfg.backText||'Tap to go back'}</em>`:(node.hint?`<em>${esc(node.hint)}</em>`:'')}`;ctr.setAttribute('aria-label',!n&&stack.length>1?'Back to '+stack[stack.length-2].label:node.label);}
+ const ease=t=>1-Math.pow(1-t,3);
+ function run(map,done){cancelAnimationFrame(anim);if(reduce){draw();done&&done();return;}const t0=performance.now(),D=380;const step=now=>{const e=ease(Math.min(1,(now-t0)/D));draw((s,g)=>map(s,g,e));if(e<1)anim=requestAnimationFrame(step);else{draw();done&&done();}};anim=requestAnimationFrame(step);}
+ const lerp=(a,b,e)=>a+(b-a)*e;
+ function zoomIn(s){const old={a0:s.a0,a1:s.a1,d:s.d};if(s.d===2)stack.push(s.p);stack.push(s.n);segs=layout(s.n);center();cfg.onChange&&cfg.onChange(stack);
+  const k=(old.a1-old.a0)/TAU;
+  run((x,g,e)=>{const a0=lerp(old.a0+x.a0*k,x.a0,e),a1=lerp(old.a0+x.a1*k,x.a1,e);
+   const fromRi=x.d===1?g.r[old.d]:g.r[2]*1.0,fromRo=x.d===1?g.r[Math.min(2,old.d+1)]:g.r[2]*1.25;
+   return{a0,a1,ri:lerp(fromRi,g.r[x.d-1]+(x.d===1?2:1),e),ro:lerp(fromRo,g.r[x.d],e),op:x.d===2?e:1};});}
+ function zoomOut(){if(stack.length<2)return;const child=stack.pop();segs=layout(cur());const s=segs.find(x=>x.n===child&&x.d===1)||{a0:0,a1:TAU};center();cfg.onChange&&cfg.onChange(stack);
+  const Z=a=>Math.max(0,Math.min(TAU,(a-s.a0)/(s.a1-s.a0)*TAU));
+  run((x,g,e)=>{const inside=x.n===child||x.p===child;const a0=lerp(inside?Z(x.a0):(x.a0<s.a0?0:TAU),x.a0,e),a1=lerp(inside?Z(x.a1):(x.a1<=s.a0?0:TAU),x.a1,e);
+   const ri=g.r[x.d-1]+(x.d===1?2:1),ro=g.r[x.d];
+   if(x.d===2&&inside)return{a0,a1,ri:lerp(g.r[0]+2,ri,e),ro:lerp(g.r[1],ro,e),op:1};
+   if(x.d===1)return{a0,a1,ri:lerp(g.r[0]*.6,ri,e),ro:lerp(g.r[0],ro,e),op:inside?1:e};
+   return{a0,a1,ri,ro,op:e};});}
+ function tap(s){if(s.n.children&&s.n.children.some(c=>val(c)>0))zoomIn(s);else cfg.onLeaf&&cfg.onLeaf(s.n);}
+ svg.addEventListener('click',e=>{const p=e.target.closest('path.seg');if(p)tap(segs[+p.dataset.k]);});
+ svg.addEventListener('pointerover',e=>{const p=e.target.closest('path.seg');if(p&&e.pointerType==='mouse'){hot=+p.dataset.k;const n=segs[hot].n;center(n);}});
+ svg.addEventListener('pointerleave',()=>{hot=null;center();});
+ ctr.addEventListener('click',()=>{if(stack.length>1)zoomOut();else cfg.onCentre&&cfg.onCentre();});
+ const ro=new ResizeObserver(()=>draw());ro.observe(svg);
+ for(const key of (cfg.path||[]).slice(1)){const nx=(cur().children||[]).find(c=>c.key===key);if(nx&&nx.children&&nx.children.some(c=>val(c)>0))stack.push(nx);else break;}
+ segs=layout(cur());center();
+ return{stack:()=>stack,go:i=>{while(stack.length>i+1)stack.pop();segs=layout(cur());center();draw();cfg.onChange&&cfg.onChange(stack);},tapChild:i=>{const s=segs.filter(x=>x.d===1)[i];s&&tap(s);},redraw:()=>draw(),setRoot:r=>{const path=stack.map(n=>n.key);stack=[r];for(const key of path.slice(1)){const nx=(cur().children||[]).find(c=>c.key===key);if(nx&&nx.children)stack.push(nx);else break;}segs=layout(cur());center();draw();cfg.onChange&&cfg.onChange(stack);}};
+}
+
+
+/* ---------- shared bits ---------- */
+function top(title,meta,sub){return `<header class="top glass hasback"><button class="ptog" data-drawer aria-label="Open menu">${ic('panel',17)}</button><h1>${title}<small>${sub||esc(S.budgetName)}</small></h1>${meta?`<div class="meta">${meta}</div>`:''}</header><h2 class="ph">${title}</h2>`;}
+const minis=items=>`<div class="minis">${items.map(([l,v,col])=>`<div class="mini"><small>${l}</small><b class="num"${col?` style="color:${col}"`:''}>${v}</b></div>`).join('')}</div>`;
+const head=(t,hint)=>`<div class="sec"><span class="h">${t}</span>${hint?`<span>${hint}</span>`:''}</div>`;
+const callout=(kind,text)=>`<div class="callout ${kind}">${kind==='warn'?ic('warn',16):''}<span>${text}</span></div>`;
+function statusCallout(){const l=T().left;if(l<-0.004)return callout('warn',`Over budget by ${money(-l)} a month. Bills and savings add up to more than your income.`);if(l>0.004)return callout('good',`${money(l)} a month left over after bills and savings.`);return callout('neutral','Every dollar of income is allocated.');}
+
+/* ---------- Home: greeting, status, where income goes, to transfer, every section ---------- */
+function vHome(){const t=T(),TOP=TOPC(),h=today.getHours();const hello=h<12?'Good morning':h<18?'Good afternoon':'Good evening';
+ const due=S.bills.filter(b=>!b.done).slice(0,4);const parts=[['Bills',t.bills,TOP.bills],['Savings',t.save,TOP.save],['Left over',Math.max(0,t.left),TOP.left]];
+ const done=S.bills.filter(b=>b.done).length;
+ const tiles=[['map','Breakdown',`${money(t.bills)}/mo across ${plural(Object.keys(catTotals()).length,'category','categories')}`],['bills','Bills',`${money(t.bills)}/mo · ${plural(S.bills.length,'bill')} · ${done} done`],['acct','Accounts',`${plural(S.accounts.length,'account')} · transfers by person`],['spend','Spending',S.actuals.length?`${money(t.spent)} in ${monthName}`:'No spending entered yet'],['habits','Spending habits','By category, week and tag'],['pay','Pay',`${money(t.inc)}/mo`],['save','Savings',`${money(t.save)}/mo · ${plural(S.buckets.length,'goal')}`],['plan','Forecast',`${S.fc.months}-month outlook`],['whatif','What if',S.scenarios.length?`${plural(S.scenarios.length,'scenario')} saved`:'Test a what-if budget'],['flow','Flow','Every dollar, start to finish'],['setup','Settings',`${plural(S.people.length,'person','people')} · ${plural(S.accounts.length,'account')}`]];
+ const fresh=!S.earners.length&&!S.bills.length;const I=t.inc||1;
+ return top(hello,`<b class="num">${money(t.left)}</b>left over`,`${esc(S.budgetName)} · ${monthName}`)+myResetNotice()+resetRequestsBlock()+pendingMembersNotice()+(S.mfaJustReset?callout('warn','Two-step sign-in was reset for your account. <button class="lnk" data-go="setup">Set it up again in Settings</button> to keep it protected.'):'')+(fresh?callout('neutral','A fresh start. Add everyone\'s pay under <b>Pay</b>, then your bills under <b>Bills</b>. Or load sample data in <b>Settings</b> to look around.'):statusCallout())+`<div class="homegrid"><div><div class="canvas">${head(`Where ${money(t.inc)} income goes`,'a month')}<div class="sbar">${parts.map(([n,v,c])=>`<i style="width:${v/I*100}%;background:${c}"></i>`).join('')}</div><div class="rows" style="margin-top:6px">${parts.map(([n,v,c])=>`<div class="rowb" style="cursor:default"><i style="background:${c}"></i><span>${n}</span><b class="num">${money(v)}</b><span class="pct num">${Math.round(v/I*100)}%</span></div>`).join('')}</div></div>
+ <div class="stats" style="margin-top:12px"><button class="stat" data-go="spend"><small>Spent in ${esc(monthName)}</small><b class="num">${money(t.spent)}</b></button><button class="stat" data-go="save"><small>Saved</small><b class="num">${money(t.have)}</b></button><button class="stat" data-go="bills"><small>Bills done</small><b class="num">${done} of ${S.bills.length}</b></button></div></div>
+ <div>${head('To transfer',`${S.bills.filter(b=>!b.done).length} not actioned`)}<div class="list one">${due.map(b=>billRow(b)).join('')||'<p class="empty">Everything is ticked off.</p>'}</div></div></div>
+ ${head('Go to')}<div class="tiles">${tiles.map(([k,l,f])=>`<button class="tile" data-go="${k}"><span class="ti">${ic(k,20)}</span><b>${l}</b><small>${f}</small></button>`).join('')}</div>`;}
+
+/* ---------- Breakdown (the live Overview): ring, largest commitments, monthly balance ---------- */
+function homeTree(){const t=T(),TOP=TOPC();const byCat={};S.bills.forEach(b=>(byCat[b.c]=byCat[b.c]||[]).push(b));
+ const cats=Object.keys(byCat).sort((a,b)=>sum(byCat[b],moB)-sum(byCat[a],moB)).map(c=>{const v=sum(byCat[c],moB);return{key:'c-'+c,label:cn(c),value:v,big:money(v),color:catColor(c),fill:catColor(c),keep:true,hint:'a month',children:byCat[c].map(b=>({key:b.id,label:b.n,value:moB(b),big:money(moB(b)),color:catColor(c),leaf:{kind:'bill',id:b.id}}))}});
+ return{key:'root',label:`${monthName} income`,big:money(t.inc),hint:'Tap a ring to zoom in',value:t.inc,children:[
+  {key:'bills',label:'Bills',value:t.bills,big:money(t.bills),color:TOP.bills,hint:'a month',children:cats},
+  {key:'save',label:'Savings',value:t.save,big:money(t.save),color:TOP.save,hint:'a month',children:S.buckets.map(b=>({key:b.id,label:b.n,value:b.m,big:money(b.m),color:TOP.save,leaf:{kind:'goal',id:b.id}}))},
+  {key:'left',label:'Left over',value:Math.max(0,t.left),big:money(t.left),color:TOP.left,leaf:{go:'flow'}}]};}
+let home=null;
+function leaf(n){if(!n.leaf)return;if(n.leaf.go)return go(n.leaf.go);openSheet(n.leaf.kind,n.leaf.id);}
+function homeSide(stack){const node=stack[stack.length-1];const kids=(node.children||[]).filter(k=>k.value>0);const tot=sum(kids,k=>k.value)||1;
+ $('crumbs').innerHTML=stack.map((n,i)=>i<stack.length-1?`<button data-crumb="${i}">${esc(n.label)}</button>›`:`<span>${esc(n.label)}</span>`).join(' ');
+ $('rows').innerHTML=kids.map((k,i)=>`<button class="rowb" data-child="${i}"><i style="background:${k.fill||k.color}"></i><span>${esc(k.label)}</span><b class="num">${money(k.value)}</b><span class="pct num">${Math.round(k.value/tot*100)}%</span></button>`).join('');}
+function vMap(){const t=T(),TOP=TOPC();const topItems=[...S.bills].sort((a,b)=>moB(b)-moB(a)).slice(0,8);const bal=[['Income',t.inc,TOP.bills],['Bills',t.bills,'#C8C2CC'],['Savings',t.save,TOP.save]];const mx=Math.max(t.inc,t.bills+t.save,1);
+ return top('Breakdown',`<b class="num">${money(t.inc)}</b>income`,'Where the month\'s money goes')+`<div class="homegrid"><div class="canvas"><div class="burst" id="hburst"><svg id="hsvg" role="img" aria-label="Where this month's income goes"></svg><button class="ctr" id="hctr"></button></div><div class="crumbs" id="crumbs"></div></div>
+ <div><div class="hud" style="padding:4px 8px"><div class="rows" id="rows"></div></div><p class="note" style="margin:10px 4px 0">Tap a segment or a row to zoom in, tap the centre to zoom out. Tapping a single bill or goal opens its editor.</p>
+ ${head('Largest commitments','monthly equivalent')}<div class="hud" style="padding:4px 8px"><div class="rows">${topItems.map(b=>`<button class="rowb" data-edit="bill" data-id="${esc(b.id)}"><i style="background:${catColor(b.c)}"></i><span>${esc(b.n)} <small class="soft">· ${esc(cn(b.c))}</small></span><b class="num">${money(moB(b))}</b><span></span></button>`).join('')}</div></div>
+ ${head('Monthly balance')}<div class="canvas">${bal.map(([n,v,c])=>`<div class="hbar"><span>${n}</span><div><i style="width:${v/mx*100}%;background:${c}"></i></div><b class="num">${money(v)}</b></div>`).join('')}</div></div></div>
+ <p class="note">Ring sizes and bars are to scale.</p>`;}
+
+/* ---------- Bills (the live Expenses): accounts and transfers, bills by category ---------- */
+function billCard(b){const m=moB(b);return `<div class="hud card"><button class="open" data-edit="bill" data-id="${esc(b.id)}" aria-label="Edit ${esc(b.n)}"><span class="dot"><i style="background:${catColor(b.c)}"></i></span><span><b>${esc(b.n)}</b><small>${b.f==='yearly'?'Yearly':'Monthly'} · ${esc(b.p)} · ${esc(accName(b.acc))}</small></span><span class="amt num">${money(b.a,b.a%1?2:0)}${b.f==='yearly'?`<small>${money(m)}/mo</small>`:''}</span></button><button class="tick" data-tick="${esc(b.id)}" aria-pressed="${b.done}" aria-label="Mark ${esc(b.n)} as done">${ic('check',18)}</button></div>`;}
+function accountsPanel(){const by=transfersByPerson();const anyDone=S.bills.some(b=>b.done)||Object.values(S.xfer.done).some(Boolean);
+ const summ=id=>{const it=S.bills.filter(b=>(b.acc||'')===id);return{m:sum(it,moB),n:it.length,d:it.filter(b=>b.done).length};};
+ const row=(a,s)=>`<div class="acct">${a?`<input type="text" value="${esc(a.n)}" data-accname="${esc(a.id)}" aria-label="Account name"><input type="text" value="${esc(a.d)}" data-accdet="${esc(a.id)}" placeholder="Details (optional)" aria-label="Account details">`:`<b class="soft">Not assigned</b><span></span>`}<span class="num">${money(s.m,2)}<small> /mo</small></span><span class="prog${s.n&&s.d===s.n?' ok':''}">${s.n?`${s.d} of ${s.n} done`:'No bills'}</span>${a?`<button class="iconb" data-accdel="${esc(a.id)}" aria-label="Remove ${esc(a.n)}">${ic('close',14)}</button>`:'<span></span>'}</div>`;
+ const un=summ('');
+ const cards=S.people.map((p,i)=>{const f=personFreq(p.n),div=PPM[f],lines=S.accounts.filter(a=>(by[p.n][a.id]||0)>0.004);const tot=sum(lines,a=>by[p.n][a.id]/div);
+  return `<div class="xfer"><div class="xh"><i style="background:${pColor(p,i)}"></i><b>${esc(p.n)}</b><div class="seg2 sm"><button data-xfreq="${esc(p.n)}" data-v="fortnightly" aria-pressed="${f==='fortnightly'}">Fortnightly</button><button data-xfreq="${esc(p.n)}" data-v="monthly" aria-pressed="${f==='monthly'}">Monthly</button></div></div>
+  ${lines.map(a=>{const k=p.n+'|'+a.id,d=!!S.xfer.done[k];return `<button class="xl${d?' done':''}" data-xdone="${esc(k)}" aria-pressed="${d}"><span class="box">${ic('check',12)}</span><span>${esc(a.n)}</span><b class="num">${money(by[p.n][a.id]/div,2)}</b></button>`;}).join('')||'<p class="empty">Nothing to transfer.</p>'}
+  ${lines.length?`<div class="xt"><span>Total per ${f==='fortnightly'?'fortnight':'month'}</span><b class="num">${money(tot,2)}</b></div>`:''}</div>`;}).join('');
+ return `<section class="canvas">${head('Bank accounts','Nominate an account for each bill in Bills, then tick them off as they\'re paid')}
+  ${S.accounts.length?`<div class="accts">${S.accounts.map(a=>row(a,summ(a.id))).join('')}${un.n?row(null,un):''}</div>`:'<p class="empty">No accounts yet. Add one below, e.g. "Bills account" or "Mortgage offset".</p>'}
+  <div class="addrow"><input type="text" id="new-acc" placeholder="New account name" aria-label="New account name"><button class="chip" data-a="add-acc">${ic('plus',14)} Add account</button>${anyDone?(S.confirm==='untick'?`<button class="chip warn" data-a="untick-yes">Clear all ticks</button><button class="chip" data-a="cancel">Keep</button>`:`<button class="chip" data-a="untick" style="margin-left:auto">Untick all</button>`):''}</div>
+  ${S.confirm==='untick'?'<p class="hintp" style="margin-top:6px">Clears every Done and Transferred tick, e.g. at the start of a new pay cycle.</p>':''}
+  ${S.confirm&&S.confirm.acc?`<div class="confirm">Remove "${esc(accName(S.confirm.acc))}"? ${plural(S.bills.filter(b=>b.acc===S.confirm.acc).length,'bill')} nominated to it will become "not assigned".<div><button class="chip warn" data-a="accdel-yes">Remove</button><button class="chip" data-a="cancel">Cancel</button></div></div>`:''}
+  </section>${S.accounts.length&&S.people.length?`<section class="canvas" style="margin-top:12px">${head('Transfers by person','Shared bills are split evenly; personal bills go to that person')}<div class="xgrid">${cards}</div></section>`:(S.accounts.length?'<p class="note">Add people in Settings to see how much each person should transfer.</p>':'')}`;}
+function vAcct(){const by=transfersByPerson();const tot=sum(S.bills.filter(b=>b.acc&&S.accounts.some(a=>a.id===b.acc)),moB);
+ const groups=[...S.accounts.map(a=>[a.id,a.n]),['','Not assigned']].map(([id,n])=>{const it=S.bills.filter(b=>(b.acc||'')===id);if(!it.length)return '';return `<section class="group"><div class="gh"><span class="ti2">${ic('acct',14)}</span><b>${esc(n)}</b><span class="num">${money(sum(it,moB))} /mo · ${it.filter(b=>b.done).length} of ${it.length} done</span></div><div class="list">${it.map(b=>billRow(b)).join('')}</div></section>`;}).join('');
+ return top('Accounts',`<b class="num">${money(tot)}</b>a month`,'Bank accounts and transfers')+accountsPanel()+`${head('Bills by account','Tap a bill to change its account')}${groups}`;}
+/* Bills: every field edits in place; the pencil opens the full editor */
+const opt=(v,l,cur)=>`<option value="${esc(v)}"${String(v)===String(cur)?' selected':''}>${esc(l)}</option>`;
+const selFreq=(b,x='')=>`<select class="isel" data-bf="f" data-id="${esc(b.id)}"${x} aria-label="How often">${opt('monthly','Monthly',b.f)}${opt('yearly','Yearly',b.f)}</select>`;
+const selWho=(b,x='')=>`<select class="isel" data-bf="p" data-id="${esc(b.id)}"${x} aria-label="Who">${[['All','All'],...S.people.map(p=>[p.n,p.n])].map(([v,l])=>opt(v,l,b.p)).join('')}</select>`;
+const selAcc=b=>`<select class="isel" data-bf="acc" data-id="${esc(b.id)}" aria-label="Account">${[['','Not assigned'],...S.accounts.map(a=>[a.id,a.n])].map(([v,l])=>opt(v,l,b.acc)).join('')}</select>`;
+function billRow(b,sc){const x=sc?' data-sc="1"':'';return `<div class="hud card brow${sc?' srow2':''}"><span class="dot"><i style="background:${catColor(b.c)}"></i></span><span class="bmain"><input type="text" class="ifield iname" value="${esc(b.n)}" data-bf="n" data-id="${esc(b.id)}"${x} aria-label="Item name"><span class="bmeta">${selFreq(b,x)}<i>·</i>${selWho(b,x)}${sc?'':`<i>·</i>${selAcc(b)}`}</span></span><span class="bamt"><span class="cur">$</span><input type="text" class="ifield iamt num" inputmode="decimal" value="${b.a}" data-bf="a" data-id="${esc(b.id)}"${x} aria-label="Amount for ${esc(b.n)}" style="width:calc(${String(b.a).length}ch + 10px)">${b.f==='yearly'?`<small>${money(moB(b))}/mo</small>`:''}</span>${sc?'':`<button class="tick" data-tick="${esc(b.id)}" aria-pressed="${b.done}" aria-label="Mark ${esc(b.n)} as done">${ic('check',16)}</button>`}<button class="iconb" data-edit="${sc?'sbill':'bill'}" data-id="${esc(b.id)}" aria-label="Edit all details for ${esc(b.n)}" title="Edit all details">${ic('edit',15)}</button></div>`;}
+
+const fitCtx=document.createElement('canvas').getContext('2d');
+function fitSelects(){if(CSS.supports&&CSS.supports('field-sizing','content'))return;document.querySelectorAll('select.isel').forEach(s=>{fitCtx.font=getComputedStyle(s).font;const o=s.options[s.selectedIndex];s.style.width=Math.ceil(fitCtx.measureText(o?o.text:'').width+12)+'px';});}
+document.addEventListener('input',e=>{const t=e.target;if(t.classList&&t.classList.contains('iamt'))t.style.width=`calc(${t.value.length}ch + 10px)`;},true);
+function billField(t){const list=t.dataset.sc?(scen()||{bills:[]}).bills:S.bills;const b=list.find(x=>x.id===t.dataset.id);if(!b)return;const k=t.dataset.bf;
+ if(k==='n'){const v=t.value.trim();if(!v){t.value=b.n;return;}b.n=v;}
+ else if(k==='a'){const v=parseFloat(t.value.replace(/[^0-9.]/g,''));if(isNaN(v)||v<0){t.value=b.a;return;}b.a=Math.round(v*100)/100;}
+ else b[k]=t.value;
+ setTimeout(render,0);}
+function catGroups(bills,scope){const tot=catTotals(bills);const cats=Array.from(new Set([...Object.keys(CATS),...bills.map(b=>b.c)])).sort((a,b)=>(tot[b]||0)-(tot[a]||0));const wide=matchMedia('(min-width:900px)').matches&&S.billMode==='table'&&scope==='live';
+ return cats.map(c=>{const items=bills.filter(b=>b.c===c);return `<section class="group"><div class="gh"><i style="background:${catColor(c)}"></i>${scope==='live'?`<input type="text" value="${esc(cn(c))}" data-catren="${esc(c)}" aria-label="Category name">`:`<b>${esc(cn(c))}</b>`}<span class="num">${money(tot[c]||0)} /mo</span>${scope==='live'?`<button class="iconb" data-catdel="${esc(c)}" aria-label="Remove ${esc(cn(c))}">${ic('close',14)}</button>`:''}</div>
+  ${wide?`<div class="canvas tblwrap"><table class="itbl"><thead><tr><th>Item</th><th>Who</th><th>How often</th><th class="r">Amount</th><th class="r">Monthly</th><th>Account</th><th>Done</th><th></th></tr></thead><tbody>${items.map(b=>`<tr><td><input type="text" class="ifield" value="${esc(b.n)}" data-bf="n" data-id="${esc(b.id)}" aria-label="Item name"></td><td>${selWho(b)}</td><td>${selFreq(b)}</td><td class="r"><input type="text" class="ifield iamt num" inputmode="decimal" value="${b.a}" data-bf="a" data-id="${esc(b.id)}" aria-label="Amount"></td><td class="r num">${money(moB(b),2)}</td><td>${selAcc(b)}</td><td><button class="tick" data-tick="${esc(b.id)}" aria-pressed="${b.done}" aria-label="Mark ${esc(b.n)} as done">${ic('check',14)}</button></td><td><button class="iconb" data-edit="bill" data-id="${esc(b.id)}" aria-label="Edit all details for ${esc(b.n)}" title="Edit all details">${ic('edit',14)}</button></td></tr>`).join('')||'<tr><td colspan="8" class="empty">No items in this category yet.</td></tr>'}</tbody></table></div>`
+  :`<div class="list">${items.map(b=>billRow(b,scope!=='live')).join('')||'<p class="empty">No items in this category yet.</p>'}</div>`}
+  <button class="add sm" data-edit="${scope==='live'?'bill':'sbill'}" data-id="" data-cat="${esc(c)}">${ic('plus',16)} Add item to ${esc(cn(c))}</button></section>`;}).join('');}
+function vBills(){const t=T();const done=S.bills.filter(b=>b.done).length;
+ return top('Bills',`<b class="num">${money(t.bills)}</b>a month`,`${plural(S.bills.length,'bill')} · ${done} done`)+`<button class="hud linkcard" data-go="acct"><span class="dot">${ic('acct',16)}</span><span><b>Accounts and transfers</b><small>${plural(S.accounts.length,'account')} · ${plural(S.bills.filter(b=>!b.acc).length,'bill')} not assigned · what each person transfers</small></span>${ic('right',16)}</button>`+
+ `<div class="row2">${head('By category','Amounts at the frequency each bill arrives; monthly worked out for you')}<div class="seg2 wideonly" style="max-width:200px"><button data-mode="cards" aria-pressed="${S.billMode==='cards'}">Cards</button><button data-mode="table" aria-pressed="${S.billMode==='table'}">Table</button></div></div>
+ ${catGroups(S.bills,'live')}${S.confirm&&S.confirm.cat?catConfirm():''}<div class="addrow"><input type="text" id="new-cat-b" placeholder="New category name" aria-label="New category"><button class="chip" data-a="add-cat-b">${ic('plus',14)} Add category</button></div>`;}
+function catConfirm(){const c=S.confirm.cat,n=S.actuals.filter(a=>a.c===c).length;return `<div class="confirm">"${esc(cn(c))}" has ${plural(n,'spending entry','spending entries')}. Move ${n===1?'it':'them'} to Unsorted and delete the category?<div><button class="chip warn" data-a="cat-del-yes">Move and delete</button><button class="chip" data-a="cancel">Cancel</button></div></div>`;}
+
+/* ---------- Spending (the live Actual): budget vs actual, entries, import, paste ---------- */
+/* ---------- Spending: quick add, receipt reading, transactions with tags and attachments ---------- */
+const pad2=n=>String(n).padStart(2,'0');
+const ymd=d=>`${d.getFullYear()}-${pad2(d.getMonth()+1)}-${pad2(d.getDate())}`;
+const parseYmd=s=>{const [y,m,d]=String(s||'').split('-').map(Number);return y?new Date(y,m-1,d):new Date();};
+let TODAY=ymd(today);
+const fmtDate=s=>parseYmd(s).toLocaleDateString('en-AU',{weekday:'short',day:'numeric',month:'short',year:'numeric'});
+const fmtShort=s=>{if(s===TODAY)return 'Today';const y=new Date(today);y.setDate(y.getDate()-1);if(s===ymd(y))return 'Yesterday';return parseYmd(s).toLocaleDateString('en-AU',{day:'numeric',month:'short'});};
+const allTags=()=>Array.from(new Set(S.actuals.flatMap(a=>a.tags||[]))).sort();
+function txCard(a){const meta=[fmtShort(a.date),cn(a.c),a.loc].filter(Boolean).map(esc).join(' · ');return `<div class="hud card txc"><span class="dot"><i style="background:${catColor(a.c)}"></i></span><span class="txm"><b>${esc(a.item||'No description')}</b><small>${meta}${(a.files||[]).length?` · ${ic('clip',11)} ${a.files.length}`:''}</small>${(a.tags||[]).length?`<span class="tags">${a.tags.map(t=>`<span class="tg">${esc(t)}</span>`).join('')}</span>`:''}</span><span class="amt num">${money(a.a,2)}</span><button class="iconb" data-edit="actual" data-id="${esc(a.id)}" aria-label="Edit ${esc(a.item||'transaction')}" title="Edit">${ic('edit',15)}</button></div>`;}
+function monthNav(){return `<div class="mnav"><button class="iconb" data-mon="-1" aria-label="Previous month">${ic('back',14)}</button><b>${esc(monthLabel())}</b><button class="iconb" data-mon="1" aria-label="Next month"${curMonth()>=TODAY.slice(0,7)?' disabled':''}>${ic('right',14)}</button>${curMonth()!==TODAY.slice(0,7)?`<button class="chip" data-mon="0">This month</button>`:''}</div>`;}
+function vSpend(){const t=T();const q=S.qa;const tf=S.tagFilter;if(!CATS[q.c])q.c=CATS.EXPENSES?'EXPENSES':(allCats()[0]||'EXPENSES');
+ const list=monthActs().filter(a=>!tf||(a.tags||[]).includes(tf)).sort((a,b)=>(b.date||'').localeCompare(a.date||'')||b.a-a.a);
+ const groups={};list.forEach(a=>(groups[a.date||'']=groups[a.date||'']||[]).push(a));
+ return top('Spending',`<b class="num">${money(t.spent)}</b>spent`,'Add and review transactions')+monthNav()+
+ `<section class="canvas qa">${head('Quick add','Cost, description and category. Edit later for the rest.')}
+  <div class="qarow"><label class="qamt"><span class="pre">$</span><input type="text" inputmode="decimal" id="qa-a" value="${esc(q.a)}" placeholder="0.00" aria-label="Cost"></label><input type="text" id="qa-item" value="${esc(q.item)}" placeholder="Description, e.g. Woolworths" aria-label="Description"><select id="qa-c" class="qasel" aria-label="Category">${allCats().map(c=>opt(c,cn(c),q.c)).join('')}</select><button class="pbtn" data-a="qa-add">${ic('plus',14)} Add</button></div>
+  <div class="qascan">${S.canScan?`<button class="chip${q.reading?' busy':''}" data-a="scan"${q.reading?' disabled':''}>${ic('camera',14)} ${q.reading?'Reading receipt…':'Scan a receipt'}</button><label class="chip filechip">${ic('up',14)} Read a photo or PDF<input type="file" id="qa-scan" accept="image/*,application/pdf"></label>`:`<label class="chip filechip${q.reading?' busy':''}">${ic('camera',14)} ${q.reading?'Reading receipt…':(S.canRead?'Scan a receipt':'Photo of a receipt')}<input type="file" id="qa-scan" accept="image/*,application/pdf" capture="environment"${q.reading?' disabled':''}></label>`}<label class="chip filechip">${ic('clip',14)} Attach a PDF or photo<input type="file" id="qa-file" accept="image/*,application/pdf"></label>${q.files.length?`<span class="hintp" style="margin:0">${ic('clip',11)} ${esc(q.files.map(f=>f.name).join(', '))} will be attached</span>`:''}</div>
+  ${q.note?`<p class="hintp" style="margin:8px 0 0">${esc(q.note)}</p>`:''}</section>
+ ${head('Transactions',`${plural(list.length,'transaction')} · ${money(sum(list,a=>a.a),2)}`)}
+ ${allTags().length?`<div class="chips">${['',...allTags()].map(g=>`<button class="chip" data-tagf="${esc(g)}" aria-pressed="${(tf||'')===g}">${g?'#'+esc(g):'All'}</button>`).join('')}</div>`:''}
+ ${!list.length&&S.actuals.length?`<p class="empty">No transactions in ${esc(monthLabel())}${tf?' with #'+esc(tf):''}.</p>`:''}${Object.keys(groups).map(dt=>`<div class="dgh"><span>${dt?esc(fmtDate(dt)):'No date'}</span><span class="num">${money(sum(groups[dt],a=>a.a),2)}</span></div><div class="list one">${groups[dt].map(txCard).join('')}</div>`).join('')||(S.actuals.length?'':'<p class="empty">No transactions yet. Use Quick add above.</p>')}
+ <button class="add" data-edit="actual" data-id="" style="margin-top:10px">${ic('plus',16)} Add a transaction with all details</button>
+ <div class="homegrid" style="margin-top:6px"><div>${head('Import')}<div class="canvas io"><b>Import a bank statement</b><p>Upload a .csv or .xlsx export from your bank. Debits come in as Unsorted with their dates; assign a category to each.</p><label class="chip filechip">${ic('up',14)} Choose file<input type="file" id="f-bank" accept=".csv,.xlsx,.xls"></label></div></div>
+ <div>${head('Paste from a spreadsheet','Category, description, amount on each line')}<div class="canvas"><textarea id="paste" rows="3" placeholder="Groceries&#9;Woolworths&#9;85.40&#10;Bills&#9;Electricity&#9;150"></textarea><button class="chip" data-a="paste" style="margin-top:8px">${ic('clip',14)} Add pasted rows</button></div></div></div>`;}
+
+/* ---------- Widgets: preview of the iPhone, iPad and Mac widgets ---------- */
+function wTop(){const t=T(),pct=Math.min(1,t.spent/(t.bills||1));return{t,pct};}
+function wCats(){const n={};S.actuals.forEach(a=>n[a.c]=(n[a.c]||0)+1);return allCats().sort((a,b)=>(n[b]||0)-(n[a]||0)).slice(0,4);}
+const wRing=(p,sz)=>{const r=sz/2-4,C=2*Math.PI*r;return `<svg width="${sz}" height="${sz}" viewBox="0 0 ${sz} ${sz}" aria-hidden="true"><circle cx="${sz/2}" cy="${sz/2}" r="${r}" fill="none" stroke="rgba(110,40,62,.12)" stroke-width="5"/><circle cx="${sz/2}" cy="${sz/2}" r="${r}" fill="none" stroke="#EE8FA8" stroke-width="5" stroke-linecap="round" stroke-dasharray="${p*C} ${C}" transform="rotate(-90 ${sz/2} ${sz/2})"/></svg>`;};
+function wHead(){const {t,pct}=wTop();return `<div class="wh"><span class="wapp">${ic('spend',11)}</span><span>Money Manifest</span></div><div class="wfig"><small>Spent this month</small><b class="num">${money(t.spent)}</b><div class="wbar"><i style="width:${pct*100}%"></i></div><small>${Math.round(pct*100)}% of ${money(t.bills)} budget</small></div>`;}
+const wCatBtns=n=>wCats().slice(0,n).map(c=>`<button class="wcat" data-wq="${esc(c)}"><i style="background:${catColor(c)}"></i>${esc(cn(c))}</button>`).join('');
+const wAct=()=>`<div class="wacts"><button class="wbtn" data-wq="">${ic('plus',13)} Add</button><button class="wbtn ghost" data-wscan aria-label="Scan a receipt">${ic('camera',13)}</button></div>`;
+const wFavs=()=>`<div class="wlab">Favourites · logs in one tap${S.widgetOn?'':' (turned off)'}</div><div class="wfavs">${S.favs.slice(0,3).map((f,i)=>`<button class="wfav" data-wfav="${i}"><i style="background:${catColor(f.c)}"></i><span>${esc(f.item)}</span><b class="num">${money(f.a,2)}</b></button>`).join('')}</div>`;
+const wRecent=n=>`<div class="wlab">Recent</div>${[...S.actuals].sort((a,b)=>(b.date||'').localeCompare(a.date||'')).slice(0,n).map(a=>`<div class="wrec"><i style="background:${catColor(a.c)}"></i><span>${esc(a.item)}</span><b class="num">${money(a.a,2)}</b></div>`).join('')}`;
+function vWidgets(){const {t,pct}=wTop();const bud=catTotals(),act=actTotals();const cs=wCats();const mx=Math.max(1,...cs.map(c=>Math.max(bud[c]||0,act[c]||0)));
+ const frame=(label,size,body)=>`<figure class="wf"><div class="w ${size}">${body}</div><figcaption>${label}</figcaption></figure>`;
+ return top('Widgets',null,'Quick add from the Home Screen, Lock Screen and desktop')+(isNativeApp()?'':callout('neutral','Widgets come with the iPhone, iPad and Mac app. This page shows what they look like.'))+
+ `<p class="note" style="margin:0 4px 12px">A preview of the widgets for iPhone, iPad and the Mac desktop, with your figures. Tap the buttons: in the app, <b>Add</b> and the category buttons open quick add with the cost box ready; <b>Scan</b> opens the camera; Favourites log instantly without opening the app. <button class="lnk" data-editfavs>Edit favourites</button></p>
+ <section class="wall">${head('iPhone and iPad Home Screen')}<div class="wgrid">
+  ${frame('Small','ws',`${wHead()}<button class="wbtn full" data-wq="">${ic('plus',13)} Add spending</button>`)}
+  ${frame('Medium','wm',`<div class="wcol">${wHead()}</div><div class="wcol"><div class="wlab">Quick add</div><div class="wcats">${wCatBtns(4)}</div>${wAct()}</div>`)}
+  ${frame('Large','wl',`${wHead()}<div class="wlab">Quick add</div><div class="wcats">${wCatBtns(4)}</div>${wFavs()}${wAct()}`)}
+ </div></section>
+ <section class="wall">${head('iPad and Mac desktop')}<div class="wgrid">
+  ${frame('Extra large','wxl',`<div class="wcol">${wHead()}<div class="wlab">Quick add</div><div class="wcats">${wCatBtns(4)}</div>${wRecent(3)}${wAct()}</div><div class="wcol">${wFavs()}<div class="wlab">This month by category</div>${cs.map(c=>`<div class="wcb"><span>${esc(cn(c))}</span><div><i style="width:${(act[c]||0)/mx*100}%;background:${catColor(c)}"></i><em style="left:${(bud[c]||0)/mx*100}%"></em></div><b class="num">${money(act[c]||0)}</b></div>`).join('')}</div>`)}
+ </div></section>
+ <section class="wall lock">${head('Lock Screen and Control Centre')}<div class="wgrid lockg">
+  ${frame('Circular','wcirc',`<button class="wcircb" data-wq="" aria-label="Add spending">${wRing(pct,64)}<span>${ic('plus',18)}</span></button>`)}
+  ${frame('Rectangular','wrect',`<button class="wrectb" data-wq=""><b class="num">${money(t.left)} left</b><span>${money(t.spent)} spent · tap to add</span></button>`)}
+  ${frame('Inline (above the clock)','winl',`<button class="winlb" data-wq="">${ic('plus',11)} ${money(t.spent)} spent this month</button>`)}
+  ${frame('Control Centre button','wctl',`<button class="wctlb" data-wq="" aria-label="Add spending">${ic('plus',20)}</button><span class="wctll">Add spending</span>`)}
+ </div></section>
+ <p class="note">Widgets refresh when the app saves a change, and a few times an hour otherwise. On a Mac, your iPhone's widgets also appear in the desktop widget gallery.</p>`;}
+function widgetQuick(cat){S.qa.c=cat||S.qa.c;go('spend');setTimeout(()=>{const el=$('qa-a');el&&el.focus();},60);}
+
+/* ---------- Spending habits: the metrics ---------- */
+function vHabits(){const t=T();const MA=monthActs();const bud=catTotals(),act=actTotals();const cats=allCats();const mx=Math.max(1,...cats.map(c=>Math.max(bud[c]||0,act[c]||0)));const v=t.spent-t.bills;
+ const tags={};MA.forEach(a=>(a.tags||[]).forEach(g=>tags[g]=(tags[g]||0)+a.a));const tk=Object.keys(tags).sort((a,b)=>tags[b]-tags[a]);const tmx=Math.max(1,...Object.values(tags));
+ const wk=[0,0,0,0,0];MA.forEach(a=>{if(!a.date)return;const d=parseYmd(a.date);wk[Math.min(4,Math.floor((d.getDate()-1)/7))]+=a.a;});const wmx=Math.max(1,...wk);
+ const big=[...MA].sort((a,b)=>b.a-a.a).slice(0,5);
+ return top('Spending habits',`<b class="num">${money(t.spent)}</b>spent`,'Where the money actually went')+monthNav()+minis([['Budgeted',money(t.bills)],['Actual',money(t.spent)],['Variance',(v>0?'+':'')+money(v),v>0?'var(--red)':'var(--ink)']])+
+ `<div class="homegrid"><div>${head('By category','The dark tick marks the budgeted amount')}<div class="canvas bva">${cats.map(c=>{const b=bud[c]||0,a=act[c]||0,d=a-b;return `<div class="bvar"><button class="open" data-qacat="${esc(c)}" aria-label="Quick add to ${esc(cn(c))}"><span class="bn"><i style="background:${catColor(c)}"></i>${esc(cn(c))}</span><span class="track"><i style="width:${a/mx*100}%;background:${catColor(c)}"></i><em style="left:${b/mx*100}%"></em></span><span class="num bvn"><small>${money(b)} budget</small>${money(a)}<small class="${d>0?'over':''}">${d>0?'+':''}${money(d)}</small></span></button></div>`;}).join('')}</div>
+ ${head('By week',esc(monthLabel()))}<div class="canvas">${wk.map((x,i)=>`<div class="hbar"><span>Week ${i+1}</span><div><i style="width:${x/wmx*100}%;background:#F7A3B6"></i></div><b class="num">${money(x)}</b></div>`).join('')}</div></div>
+ <div>${head('By tag','Tag transactions to track things like work or treats')}<div class="canvas">${tk.map(g=>`<div class="hbar"><span>#${esc(g)}</span><div><i style="width:${tags[g]/tmx*100}%;background:#F7CAA3"></i></div><b class="num">${money(tags[g])}</b></div>`).join('')||'<p class="empty">No tags yet. Add tags when editing a transaction.</p>'}</div>
+ ${head('Largest transactions')}<div class="list one">${big.map(txCard).join('')||'<p class="empty">No spending this month yet.</p>'}</div></div></div><p class="note">Bars are to scale within each chart. Tap a category to quick-add spending to it.</p>`;}
+
+/* calendar for the transaction editor */
+function calInner(){const d=S.sheet.d,c=S.sheet.cal;const first=new Date(c.y,c.m,1),start=(first.getDay()+6)%7,days=new Date(c.y,c.m+1,0).getDate();let cells='';
+ for(let i=0;i<start;i++)cells+='<span></span>';for(let n=1;n<=days;n++){const v=`${c.y}-${pad2(c.m+1)}-${pad2(n)}`;cells+=`<button class="cd${v===d.date?' on':''}${v===TODAY?' td':''}" data-day="${v}" aria-label="${esc(fmtDate(v))}" aria-pressed="${v===d.date}">${n}</button>`;}
+ return `<div class="calh"><button class="iconb" data-cal="-1" aria-label="Previous month">${ic('back',14)}</button><b>${first.toLocaleDateString('en-AU',{month:'long',year:'numeric'})}</b><button class="iconb" data-cal="1" aria-label="Next month">${ic('right',14)}</button></div><div class="calg">${['M','T','W','T','F','S','S'].map(x=>`<span class="cw">${x}</span>`).join('')}${cells}</div>`;}
+function filesHTML(){const fs=S.sheet.d.files||[];return fs.map((f,i)=>`<span class="att">${/^image\//.test(f.type)?(f.url?`<img src="${f.url}" alt="">`:f.path?`<img data-thumb="${esc(f.path)}" alt="">`:`<span class="pdf">${ic('camera',14)}</span>`):`<span class="pdf">${ic('clip',14)}</span>`}<button class="lnk attn" data-openfile="${i}" title="Open">${esc(f.name)}</button><button class="iconb" data-rmfile="${i}" aria-label="Remove ${esc(f.name)}">${ic('close',12)}</button></span>`).join('')||'<span class="hintp" style="margin:0">No attachments</span>';}
+
+/* receipt reading: on the device (see receipt.js) */
+function qaAdd(){const q=S.qa;const a=parseFloat(String($('qa-a').value).replace(/[^0-9.]/g,''));const item=$('qa-item').value.trim();if(!(a>0)){toast('Enter the cost first.');$('qa-a').focus();return;}
+ const c=$('qa-c').value;const entry={id:uid(),c,item:item||'No description',a:Math.round(a*100)/100,date:q.date||TODAY,loc:q.loc||'',tags:[],files:q.files};S.actuals.push(entry);
+ if(!entry.date.startsWith(curMonth()))S.month=entry.date.slice(0,7);
+ S.qa={a:'',item:'',c,date:'',loc:'',files:[],reading:false,note:''};render();uploadPendingFiles(entry);toast(`Added ${money(a,2)}${item?' · '+item:''}`);setTimeout(()=>{const el=$('qa-a');el&&el.focus();},0);}
+
+/* ---------- Pay (the live Income) ---------- */
+function vPay(){const t=T();const y=sum(S.earners,incY),extra=y-t.inc*12;
+ return top('Pay',`<b class="num">${money(t.inc)}</b>a month`,'Everyone\'s pay and how often it arrives')+`<div class="list">${S.earners.map(e=>`<div class="hud card noact"><button class="open" data-edit="earner" data-id="${esc(e.id)}" aria-label="Edit ${esc(e.n)}"><span class="dot">${ic('pay',16)}</span><span><b>${esc(e.n)}</b><small>${e.f==='fortnightly'?'Fortnightly · 2 pays a month':'Monthly · 1 pay a month'}</small></span><span class="amt num">${money(e.pay,2)}<small>${money(incM(e))}/mo</small></span></button></div>`).join('')||'<p class="empty">No earners added yet.</p>'}</div>
+ <button class="add" data-edit="earner" data-id="" style="margin-top:8px">${ic('plus',16)} Add earner</button>`+minis([['Monthly total',money(t.inc)],['Yearly total',money(y)]])+
+ `<p class="note">The monthly figure is a straight sum: fortnightly pay counts as two pays a month, monthly pay as one.${extra>0.005?` The yearly total is ${money(extra)} more than 12 × the monthly total. That's the two extra fortnightly pays each year, which aren't counted in the monthly budget.`:''}</p>`;}
+
+/* ---------- Savings ---------- */
+function splitChips(b){if(!S.people.length)return '<p class="hintp">Add people in Settings to split this goal between them.</p>';const sp=bucketSplit(b),tot=sum(peopleNames(),p=>sp[p]);
+ return `<div class="splits">${S.people.map((p,i)=>`<span><i style="background:${pColor(p,i)}"></i>${esc(p.n)} ${Math.round(sp[p.n]*10)/10}% · <b class="num">${money(b.m*sp[p.n]/100)}</b>/mo</span>`).join('')}${Math.abs(tot-100)>0.05?`<span class="over">Adds up to ${Math.round(tot*10)/10}%, not 100%</span>`:''}</div>`;}
+function vSave(){const t=T();const {t:bp,un}=savingsByPerson();
+ return top('Savings',`<b class="num">${money(t.save)}</b>a month`,'Goals, targets and who\'s contributing')+`<div class="list">${S.buckets.map(b=>{const pc=b.target>0?Math.min(100,b.start/b.target*100):0;const eta=b.m>0&&b.target>b.start?`${Math.ceil((b.target-b.start)/b.m)} months to go`:(b.target<=b.start?'Goal reached':'No contribution set');
+  return `<div class="hud goal"><button class="open" data-edit="goal" data-id="${esc(b.id)}" aria-label="Edit ${esc(b.n)}"><span class="gt"><b>${esc(b.n)}</b><span class="num">${money(b.m)}<small> /mo</small></span></span><span class="pbar"><i style="width:${pc}%"></i></span><span class="gf"><span>${money(b.start)} saved of ${money(b.target)}</span><span>${eta}</span></span>${splitChips(b)}</button></div>`;}).join('')||'<p class="empty">No savings goals yet.</p>'}</div>
+ <button class="add" data-edit="goal" data-id="" style="margin-top:8px">${ic('plus',16)} Add savings goal</button>
+ ${S.people.length&&S.buckets.length?head('Monthly savings by person')+minis([...S.people.map(p=>[esc(p.n),money(bp[p.n])]),...(un>0.004?[['Not allocated',money(un),'var(--red)']]:[])]):''}
+ ${head('Totals')}${minis([['Total monthly savings',money(t.save)],['Income after bills',money(t.inc-t.bills)],['Left over after savings',money(t.left),t.left<0?'var(--red)':'var(--ink)']])}`;}
+
+/* ---------- Forecast: horizon, growth and inflation; balance, cash flow, goal ETAs ---------- */
+function runForecast(){const F=S.fc,gi=Math.pow(1+F.inc/100,1/12),ge=Math.pow(1+F.inf/100,1/12);let inc=T().inc,exp=T().bills,buf=0;const bs=S.buckets.map(b=>({...b,bal:b.start}));const pts=[];
+ for(let m=0;m<=F.months;m++){let contrib=0;if(m>0){inc*=gi;exp*=ge;let rem=inc-exp;bs.forEach(b=>{if(b.bal<b.target){const c=Math.min(b.m,Math.max(b.target-b.bal,0));b.bal+=c;rem-=c;contrib+=c;}});buf+=rem;}pts.push({m,inc,exp,contrib,sav:sum(bs,b=>b.bal),buf});}
+ return{pts,bs};}
+function vPlan(){const {pts,bs}=runForecast(),last=pts[pts.length-1];
+ return top('Forecast',`<b class="num">${money(last.sav)}</b>in ${S.fc.months} months`,'Project your balance forward')+`<div class="canvas fcc">
+  <div class="fld"><label for="fc-months">Time horizon <b class="num" id="fc-mv">${S.fc.months} months</b></label><input type="range" id="fc-months" min="3" max="60" value="${S.fc.months}"></div>
+  <div class="fcrow"><div class="fld"><span class="lbl">Annual income growth</span><div class="stepper sm"><button data-fcstep="inc" data-d="-1" aria-label="Less">${ic('minus')}</button><input type="text" readonly value="${S.fc.inc}%" aria-label="Income growth"><button data-fcstep="inc" data-d="1" aria-label="More">${ic('plus')}</button></div></div>
+  <div class="fld"><span class="lbl">Annual expense inflation</span><div class="stepper sm"><button data-fcstep="inf" data-d="-1" aria-label="Less">${ic('minus')}</button><input type="text" readonly value="${S.fc.inf}%" aria-label="Expense inflation"><button data-fcstep="inf" data-d="1" aria-label="More">${ic('plus')}</button></div></div></div></div>
+ <div class="homegrid"><div>${head('Combined savings balance',`${money(last.sav)} in savings + ${money(last.buf)} spare cash after ${S.fc.months} months`)}<div class="canvas"><div class="fig" data-fig="fcline" style="height:230px"><svg role="img" aria-label="Savings balance over time"></svg></div></div>
+ ${head('Monthly cash flow','Income vs bills plus savings contributions')}<div class="canvas"><div class="fig" data-fig="fcflow" style="height:190px"><svg role="img" aria-label="Monthly income against outgoings"></svg></div><div class="leg"><span><i style="background:var(--pri)"></i>Income</span><span><i style="background:var(--mid)"></i>Bills + savings</span></div></div></div>
+ <div>${head('Goal ETAs at this pace')}<div class="hud" style="padding:4px 8px"><div class="rows">${bs.map(b=>{const done=b.bal>=b.target,ml=(!done&&b.m>0)?Math.ceil((b.target-b.bal)/b.m):null;return `<div class="rowb" style="cursor:default"><i style="background:var(--mid)"></i><span>${esc(b.n)} <small class="soft">· ${money(b.target)} target</small></span><b class="num">${done?'Reached':ml!==null?`+${ml} months`:'No contribution'}</b><span></span></div>`;}).join('')||'<p class="empty">No savings goals yet.</p>'}</div></div><p class="note">ETAs count from the end of the forecast when a goal isn't reached within it.</p></div></div>`;}
+const nice=v=>{const p=Math.pow(10,Math.floor(Math.log10(v||1))),f=v/p;return (f<=1?1:f<=2?2:f<=2.5?2.5:f<=5?5:10)*p;};
+const FIG={
+ fcline(el){const svg=el.querySelector('svg'),W=el.clientWidth,H=el.clientHeight;if(!W)return;const {pts}=runForecast();const pl=W<520?46:60,pr=10,pt=10,pb=24,pw=W-pl-pr,ph=H-pt-pb;const mx=nice(Math.max(...pts.map(p=>p.sav),1)/4)*4;
+  const x=i=>pl+i/(pts.length-1)*pw,y=v=>pt+ph-v/mx*ph;let g='';for(let i=0;i<=4;i++){const yy=pt+ph-i/4*ph;g+=`<line x1="${pl}" x2="${W-pr}" y1="${yy}" y2="${yy}" stroke="var(--line)"/><text x="${pl-6}" y="${yy+4}" text-anchor="end" class="ax">${money(mx*i/4)}</text>`;}
+  const d=pts.map((p,i)=>(i?'L':'M')+x(i).toFixed(1)+' '+y(p.sav).toFixed(1)).join('');const step=Math.max(1,Math.round(pts.length/(W<520?4:7)));
+  g+=`<path d="${d}L${x(pts.length-1)} ${pt+ph}L${pl} ${pt+ph}Z" fill="var(--sky)" opacity=".45"/><path d="${d}" fill="none" stroke="var(--mid)" stroke-width="2"/>`+pts.map((p,i)=>i%step===0||i===pts.length-1?`<text x="${x(i)}" y="${H-6}" text-anchor="middle" class="ax">M${p.m}</text>`:'').join('');svg.innerHTML=g;},
+ fcflow(el){const svg=el.querySelector('svg'),W=el.clientWidth,H=el.clientHeight;if(!W)return;const {pts}=runForecast();const n=W<520?8:14;const sm=pts.filter((p,i)=>i>0&&(i%Math.max(1,Math.round(pts.length/n))===0||i===pts.length-1));const pl=W<520?46:60,pr=10,pt=10,pb=24,pw=W-pl-pr,ph=H-pt-pb;
+  const out=p=>p.exp+sum(S.buckets,b=>b.m);const mx=nice(Math.max(...sm.map(p=>Math.max(p.inc,out(p))),1)/3)*3;const bw=pw/sm.length;let g='';for(let i=0;i<=3;i++){const yy=pt+ph-i/3*ph;g+=`<line x1="${pl}" x2="${W-pr}" y1="${yy}" y2="${yy}" stroke="var(--line)"/><text x="${pl-6}" y="${yy+4}" text-anchor="end" class="ax">${money(mx*i/3)}</text>`;}
+  sm.forEach((p,i)=>{const x0=pl+i*bw+bw*.14,w=bw*.34,hi=p.inc/mx*ph,ho=out(p)/mx*ph;g+=`<rect x="${x0}" y="${pt+ph-hi}" width="${w}" height="${hi}" rx="2" fill="var(--pri)"/><rect x="${x0+w+2}" y="${pt+ph-ho}" width="${w}" height="${ho}" rx="2" fill="var(--mid)"/><text x="${x0+w}" y="${H-6}" text-anchor="middle" class="ax">M${p.m}</text>`;});svg.innerHTML=g;},
+ flow(el){drawFlow(el);}};
+
+/* ---------- What if (the live Scenarios) ---------- */
+function scenCard(b){return `<div class="hud card noact"><button class="open" data-edit="sbill" data-id="${esc(b.id)}" aria-label="Edit ${esc(b.n)}"><span class="dot"><i style="background:${catColor(b.c)}"></i></span><span><b>${esc(b.n)}</b><small>${b.f==='yearly'?'Yearly':'Monthly'} · ${esc(b.p)}</small></span><span class="amt num">${money(b.a,b.a%1?2:0)}${b.f==='yearly'?`<small>${money(moB(b))}/mo</small>`:''}</span></button></div>`;}
+const scen=()=>S.scenarios.find(s=>s.id===S.scenSel);
+function vWhatif(){const sc=scen();const chips=`<div class="chips">${S.scenarios.map(s=>`<button class="chip" data-scen="${esc(s.id)}" aria-pressed="${s.id===S.scenSel}">${esc(s.name)}</button>`).join('')}<button class="chip" data-a="scen-new">${ic('plus',14)} New scenario</button></div>`;
+ if(!sc)return top('What if',null,'Try changes without touching the real budget')+chips+'<p class="empty canvas">No scenarios yet. Tap "New scenario" to start from a copy of your live budget and try changes risk-free.</p>';
+ const t=T(),le=t.bills,se=sum(sc.bills,moB),ls=t.save,ss=sum(sc.buckets,b=>b.m),ll=t.inc-le-ls,sl=t.inc-se-ss;
+ const dc=(d,up)=>Math.abs(d)<0.005?'<td class="r">—</td>':`<td class="r num" style="font-weight:600;color:${up===null?'var(--ink)':((d>0)===up?'var(--ink)':'var(--red)')}">${d>0?'+':''}${money(d)}</td>`;
+ const lt=catTotals(),st=catTotals(sc.bills);const cats=Array.from(new Set([...Object.keys(lt),...Object.keys(st)])).sort((a,b)=>(st[b]||0)-(st[a]||0));const mx=Math.max(1,...cats.map(c=>Math.max(lt[c]||0,st[c]||0)));
+ const live=Object.fromEntries(S.buckets.map(b=>[b.n.trim().toLowerCase(),b]));
+ return top('What if',`<b class="num" style="color:${sl<0?'var(--red)':'inherit'}">${money(sl)}</b>left over`,'Test a budget side by side with the live one')+chips+
+ `<div class="canvas"><div class="scenh"><input type="text" value="${esc(sc.name)}" data-scenname aria-label="Scenario name"><div class="btnrow" style="margin:0">${S.confirm==='apply'?`<button class="chip warn" data-a="scen-apply-yes">Replace live budget</button><button class="chip" data-a="cancel">Cancel</button>`:S.confirm==='sdel'?`<button class="chip warn" data-a="scen-del-yes">Delete scenario</button><button class="chip" data-a="cancel">Cancel</button>`:`<button class="chip" data-a="scen-dup">${ic('copy',14)} Duplicate</button><button class="pbtn sm" data-a="scen-apply">Apply as live budget</button><button class="iconb" data-a="scen-del" aria-label="Delete scenario">${ic('close',14)}</button>`}</div></div>
+ ${S.confirm==='apply'?`<p class="hintp">Your current bills and savings goals are replaced by "${esc(sc.name)}". The scenario stays here so you can compare again later.</p>`:''}
+ <div class="tblwrap"><table><thead><tr><th></th><th class="r">Live budget</th><th class="r">This scenario</th><th class="r">Difference</th></tr></thead><tbody>
+ <tr><td>Bills</td><td class="r num">${money(le)}</td><td class="r num">${money(se)}</td>${dc(se-le,false)}</tr><tr><td>Savings</td><td class="r num">${money(ls)}</td><td class="r num">${money(ss)}</td>${dc(ss-ls,null)}</tr>
+ <tr class="tot"><td>Left over <small class="soft">of ${money(t.inc)}</small></td><td class="r num"${ll<0?' style="color:var(--red)"':''}>${money(ll)}</td><td class="r num"${sl<0?' style="color:var(--red)"':''}>${money(sl)}</td>${dc(sl-ll,true)}</tr></tbody></table></div></div>
+ <div class="homegrid"><div>${head('By category','The dark tick marks your live budget')}<div class="canvas bva">${cats.map(c=>{const l=lt[c]||0,s=st[c]||0,d=s-l;return `<div class="bvar"><span class="bn"><i style="background:${catColor(c)}"></i>${esc(cn(c))}</span><span class="track"><i style="width:${s/mx*100}%;background:${catColor(c)}"></i><em style="left:${l/mx*100}%"></em></span><span class="num bvn">${money(s)}<small>${Math.abs(d)<.005?'—':(d>0?'+':'')+money(d)}</small></span></div>`;}).join('')}</div>
+ ${head('Scenario savings goals','Each goal keeps its split from Savings')}<div class="canvas sgoals">${sc.buckets.map(b=>{const lb=live[b.n.trim().toLowerCase()],d=lb?b.m-lb.m:null;return `<div class="sg"><input type="text" value="${esc(b.n)}" data-sg="${esc(b.id)}" data-f="n" aria-label="Goal name"><label><small>Target</small><input type="text" inputmode="decimal" value="${b.target}" data-sg="${esc(b.id)}" data-f="target"></label><label><small>Monthly</small><input type="text" inputmode="decimal" value="${b.m}" data-sg="${esc(b.id)}" data-f="m"></label><span class="num sgd">${d===null?'new':Math.abs(d)<.005?'—':(d>0?'+':'')+money(d)}</span><button class="iconb" data-sgdel="${esc(b.id)}" aria-label="Remove goal">${ic('close',14)}</button></div>`;}).join('')||'<p class="empty">No savings goals in this scenario.</p>'}<button class="add sm" data-a="sg-add">${ic('plus',16)} Add savings goal</button></div></div>
+ <div>${head('Scenario bills')}${catGroups(sc.bills,'scen')}</div></div>`;}
+
+/* ---------- Flow: budgeted or actual, by category or by person; tap a bar for its detail ---------- */
+function flowTree(){const t=T(),TOP=TOPC(),F=S.flow,act=F.data==='actual';const nodes=[],links=[];const add=(id,label,v,col,c)=>{if(v>0.004)nodes.push({id,label,v,color:col,col:c});};
+ add('income','Income',t.inc,TOP.bills,0);
+ const exp=act?t.spent:t.bills;add('expenses',act?'Actual spending':'Bills',exp,'#C8C2CC',1);if(!act)add('savings','Savings',t.save,TOP.save,1);const left=t.inc-exp-(act?0:t.save);add('left','Left over',Math.max(0,left),TOP.left,1);
+ const kids=[];if(act){const at=actTotals();Object.keys(at).sort((a,b)=>at[b]-at[a]).forEach(c=>kids.push(['cat:'+c,cn(c),at[c],catColor(c),'expenses']));}
+ else if(F.mode==='category'){const ct=catTotals();Object.keys(ct).sort((a,b)=>ct[b]-ct[a]).forEach(c=>kids.push(['cat:'+c,cn(c),ct[c],catColor(c),'expenses']));S.buckets.filter(b=>b.m>0).forEach(b=>kids.push(['goal:'+b.id,b.n,b.m,light(TOP.save),'savings']));}
+ else{const ep=expensesByPerson();peopleNames().filter(p=>ep[p]>0.004).sort((a,b)=>ep[b]-ep[a]).forEach(p=>kids.push(['person:'+p,p,ep[p],personColor(p),'expenses']));const {t:sv,un}=savingsByPerson();peopleNames().filter(p=>sv[p]>0.004).forEach(p=>kids.push(['saver:'+p,p+' · savings',sv[p],light(personColor(p)),'savings']));if(un>0.004)kids.push(['saver:none','Not allocated',un,'#D6CFCF','savings']);}
+ kids.forEach(([id,l,v,c,parent])=>{add(id,l,v,c,2);links.push([parent,id,v]);});
+ nodes.filter(n=>n.col===1).forEach(n=>links.unshift(['income',n.id,n.v]));
+ return{nodes,links,left,inc:t.inc};}
+function flowInfo(id){const t=T(),tr=flowTree(),n=tr.nodes.find(x=>x.id===id)||tr.nodes[0];const rows=[];let rl='',note='';
+ if(n.id==='income'){rl='Earners';S.earners.forEach(e=>rows.push([e.n,incM(e)]));}
+ else if(n.id==='expenses'){rl=S.flow.data==='actual'?'Categories':S.flow.mode==='person'?'People':'Categories';tr.links.filter(l=>l[0]==='expenses').forEach(l=>rows.push([tr.nodes.find(x=>x.id===l[1]).label,l[2]]));}
+ else if(n.id==='savings'){rl='Goals';S.buckets.forEach(b=>rows.push([b.n,b.m]));}
+ else if(n.id==='left'){note=tr.left<0?`Over budget by ${money(-tr.left)} a month.`:'Not yet assigned to bills or savings.';}
+ else if(n.id.startsWith('cat:')){const c=n.id.slice(4);if(S.flow.data==='actual'){rl='Entries';monthActs().filter(a=>a.c===c).forEach(a=>rows.push([a.item||'No description',a.a]));}else{rl='Bills';S.bills.filter(b=>b.c===c).forEach(b=>rows.push([b.n,moB(b)]));}}
+ else if(n.id.startsWith('person:')){const p=n.id.slice(7);rl='Their share of bills';S.bills.forEach(b=>{const s=shares(b)[p];if(s)rows.push([b.n+(s<1?' (shared)':''),moB(b)*s]);});}
+ else if(n.id.startsWith('saver:')){const p=n.id.slice(6);rl='Goals';S.buckets.forEach(b=>{const s=bucketSplit(b)[p];if(s)rows.push([b.n,b.m*s/100]);});}
+ else if(n.id.startsWith('goal:')){const b=S.buckets.find(x=>x.id===n.id.slice(5));if(b){rl='Goal';rows.push(['Saved so far',b.start],['Target',b.target]);}}
+ rows.sort((a,b)=>b[1]-a[1]);return{n,rows,rl,note,pct:n.v/(t.inc||1)};}
+function drawFlow(el){const svg=el.querySelector('svg'),W=el.clientWidth,H=el.clientHeight;if(!W)return;const tr=flowTree();const narrow=W<520;
+ const nw=10,lw=narrow?6:20,rw=narrow?150:200,x0=lw,x2=W-rw,x1=x0+(x2-x0)*.42,pad=narrow?16:18;const X=[x0,x1,x2];
+ const c2=tr.nodes.filter(n=>n.col===2),c1=tr.nodes.filter(n=>n.col===1),c0=tr.nodes.filter(n=>n.col===0);
+ const tot2=sum(c2,n=>n.v)+(tr.nodes.find(n=>n.id==='left')?tr.nodes.find(n=>n.id==='left').v:0);const k=(H-40-pad*Math.max(0,c2.length))/Math.max(tot2,tr.inc,1);
+ let y=18;c2.forEach(n=>{n.y=y;n.h=Math.max(1.5,n.v*k);y+=n.h+pad;});
+ const leftN=c1.find(n=>n.id==='left');
+ c1.forEach(n=>{const ch=c2.filter(c=>tr.links.some(l=>l[0]===n.id&&l[1]===c.id));n.h=n.v*k;if(ch.length){const top=ch[0].y,bot=ch[ch.length-1].y+ch[ch.length-1].h;n.y=Math.max(18,(top+bot)/2-n.h/2);}});
+ if(leftN){leftN.y=y+6;leftN.h=leftN.v*k;}
+ c1.sort((a,b)=>a.y-b.y);for(let i=1;i<c1.length;i++){const p=c1[i-1];if(c1[i].y<p.y+p.h+24)c1[i].y=p.y+p.h+24;}
+ c0.forEach(n=>{n.h=n.v*k;const tp=c1[0].y,bt=c1[c1.length-1].y+c1[c1.length-1].h;n.y=(tp+bt)/2-n.h/2;});
+ const off={};tr.nodes.forEach(n=>{off[n.id+'o']=n.y;off[n.id+'i']=n.y;});const byId=Object.fromEntries(tr.nodes.map(n=>[n.id,n]));let h='';
+ tr.links.forEach(([a,b,v])=>{const A=byId[a],B=byId[b];if(!A||!B)return;const th=v*k,ya=off[a+'o'],yb=off[b+'i'];off[a+'o']+=th;off[b+'i']+=th;const xa=X[A.col]+nw,xb=X[B.col],xm=(xa+xb)/2;
+  h+=`<path d="M${xa} ${ya}C${xm} ${ya} ${xm} ${yb} ${xb} ${yb}L${xb} ${yb+th}C${xm} ${yb+th} ${xm} ${ya+th} ${xa} ${ya+th}Z" fill="${B.color}" opacity="${S.flow.sel===b||S.flow.sel===a?.6:.32}"/>`;});
+ tr.nodes.forEach(n=>{const x=X[n.col],sel=S.flow.sel===n.id;h+=`<g class="fnode" data-node="${esc(n.id)}" style="cursor:pointer"><rect x="${x-3}" y="${n.y-3}" width="${nw+6}" height="${Math.max(n.h,8)+6}" fill="transparent"/><rect x="${x}" y="${n.y}" width="${nw}" height="${Math.max(1.5,n.h)}" rx="2" fill="${n.color}"${sel?' stroke="var(--ink)" stroke-width="1.5"':''}/>`;
+  if(n.col===2)h+=`<text x="${x+nw+8}" y="${n.y+n.h/2}" dominant-baseline="central" class="fl">${esc(n.label.length>16&&narrow?n.label.slice(0,15)+'…':n.label)} <tspan class="fv">${money(n.v)}</tspan></text>`;
+  else h+=`<text x="${x+(n.col===0?0:nw+6)}" y="${n.y-6}" class="fl">${esc(n.label)}${narrow?'':` <tspan class="fv">${money(n.v)}</tspan>`}</text>`;h+='</g>';});
+ svg.innerHTML=h;}
+function vFlow(){const tr=flowTree(),F=S.flow,act=F.data==='actual';const l=tr.left;const info=flowInfo(F.sel);
+ const call=l<-0.004?callout('warn',act?`You've actually spent ${money(-l)} more than your income.`:`Over budget by ${money(-l)} a month. Bills and savings add up to more than you bring in.`):l>0.004?callout('good',act?`${money(l)} of income hasn't shown up as actual spending yet.`:`${money(l)} a month left over after bills and savings, not yet assigned anywhere.`):callout('neutral','Every dollar of income is allocated.');
+ return top('Flow',`<b class="num">${money(tr.inc)}</b>a month`,'Every dollar, start to finish')+call+`<div class="btnrow"><div class="seg2" style="flex:1;max-width:260px"><button data-fdata="budgeted" aria-pressed="${!act}">Budgeted</button><button data-fdata="actual" aria-pressed="${act}">Actual</button></div>${act?'':`<div class="seg2" style="flex:1;max-width:260px"><button data-fmode="category" aria-pressed="${F.mode==='category'}">By category</button><button data-fmode="person" aria-pressed="${F.mode==='person'}">By person</button></div>`}</div>
+ <div class="flowlay"><div class="canvas"><div class="fig flowfig" data-fig="flow" style="height:${Math.max(360,tr.nodes.filter(n=>n.col===2).length*30+60)}px"><svg role="img" aria-label="Flow of income into bills, savings and left over"></svg></div><p class="note" style="margin:8px 2px 0">Bar heights and ribbon widths are to scale. Tap any bar for its detail.</p></div>
+ <aside class="canvas fpanel"><small class="soft">Selected</small><h3>${esc(info.n.label)}</h3><b class="num big">${money(info.n.v)}<small> /mo</small></b><p class="soft" style="margin:2px 0 10px">${(info.pct*100).toFixed(1)}% of monthly income</p>${info.note?`<p class="hintp">${esc(info.note)}</p>`:''}
+ ${info.rows.length?`<small class="soft">${esc(info.rl)}</small><div class="rows">${info.rows.map(([a,v])=>`<div class="rowb" style="cursor:default;grid-template-columns:minmax(0,1fr) auto"><span>${esc(a)}</span><b class="num">${money(v)}</b></div>`).join('')}</div>`:''}</aside></div>`;}
+
+/* ---------- Settings: everything the live app has ---------- */
+const EXPORT_SETS=[['expenses','Expenses (budgeted)'],['actuals','Actual entries'],['income','Income'],['savings','Savings goals'],['scenarios','Scenarios'],['categories','Categories'],['people','People']];
+function vSetup(){const sec=(id,title,hint,body)=>`<section class="canvas setsec" id="set-${id}"><div class="sethead"><h2>${title}</h2>${hint?`<span>${hint}</span>`:''}</div>${body}</section>`;
+ const email=esc((session&&session.user&&session.user.email)||'');
+ const row=(kind,i,name,col,count,custom)=>`<div class="srow"><input type="color" value="${col}" data-${kind}col="${i}" aria-label="Colour for ${esc(name)}"><input type="text" value="${esc(name)}" data-${kind}name="${i}" aria-label="Name"><span class="cnt num">${count}</span>${custom?`<button class="lnk" data-${kind}reset="${i}">Reset</button>`:'<span></span>'}<button class="iconb" data-${kind}del="${i}" aria-label="Remove ${esc(name)}">${ic('close',14)}</button></div>`;
+ const people=S.people.map((p,i)=>row('p',i,p.n,pColor(p,i),plural(S.bills.filter(b=>b.p===p.n).length,'bill'),!!p.c)).join('')||'<p class="hintp">No people yet. "Who" will only offer All.</p>';
+ const cats=Object.keys(CATS).map((c,i)=>row('c',i,cn(c),CATS[c],plural(S.bills.filter(b=>b.c===c).length,'bill'),CATS[c].toLowerCase()!==defaultCatColor(c).toLowerCase())).join('');
+ const B=S.bio,bioOn=biometricEnabled(),idle=idleMinutes();
+ const bioBlock=!isNativeApp()?`<p class="hintp">Face ID and Touch ID unlock are available in the iPhone, iPad and Mac app.</p>`
+  :!B.available?`<p class="hintp">To unlock with Face ID or Touch ID, set it up (or a passcode) in this device's Settings, then come back here.</p>`
+  :`<div class="toggle"><span>Unlock with ${esc(B.label)}<small>Asks for ${esc(B.label)} when you open the app, and locks it after inactivity instead of signing you out. This device only.</small></span><button class="sw" data-bio aria-pressed="${bioOn}" aria-label="Unlock with ${esc(B.label)}"></button></div>`;
+ return top('Settings',null,'People, categories, security and export')+`<div class="chips setjump">${[['household','Household'],['people','People'],['categories','Categories'],['widgets','Widgets'],['data','Import & export'],['look','Appearance'],['account','Account and security']].map(([k,l])=>`<button class="chip" data-jump="${k}">${l}</button>`).join('')}</div><div class="setgrid">
+ ${sec('household','Household',`Signed in as ${email}`,`${inviteBlock()}
+  <h3 class="subh">Members</h3>${membersBlock()}
+  ${requireMfaBlock()}
+  <div class="fld" style="margin-top:14px"><label for="budget-name">Budget name</label><input type="text" id="budget-name" value="${esc(S.budgetName)}" placeholder="e.g. Smith Family Budget"></div>
+  ${S.confirm==='sample'?`<div class="confirm">Add the sample household's bills, pay and savings goals to your ledger? Nothing you've entered is removed.<div><button class="chip warn" data-a="sample-yes">Add sample data</button><button class="chip" data-a="cancel">Cancel</button></div></div>`:`<button class="chip" data-a="sample">${ic('plus',14)} Load sample data</button>`}`)}
+ ${sec('people','People','Choices under "Who" on each bill, alongside All',`<div class="srows">${people}</div><div class="addrow"><input type="text" id="new-person" placeholder="Add a person, e.g. Sam" aria-label="New person"><button class="chip" data-a="add-person">${ic('plus',14)} Add</button></div>`)}
+ ${sec('categories','Categories','Also editable from Bills',`<div class="srows">${cats}</div>${S.confirm&&S.confirm.cat?catConfirm():''}<div class="addrow"><input type="text" id="new-cat" placeholder="Add a category, e.g. Childcare" aria-label="New category"><button class="chip" data-a="add-cat">${ic('plus',14)} Add</button></div>`)}
+ ${sec('data','Import & export','.xlsx files with Expenses, Income, Savings and Actuals tabs',`<div class="iogrid">
+  <div class="io"><b>Blank template</b><p>A spreadsheet with the right headers, empty and ready to fill in.</p><button class="chip" data-a="tpl">${ic('down',14)} Download</button></div>
+  <div class="io"><b>Current data</b><p>Every bill, earner, savings goal and spending entry in the ledger.</p><button class="chip" data-a="export-data">${ic('down',14)} Download</button></div>
+  <div class="io"><b>Import from Excel</b><p>Matching rows (by ID, or category + item, earner or goal name) update; new rows are added.</p><label class="chip filechip">${ic('up',14)} Choose file<input type="file" id="f-import" accept=".xlsx,.xls"></label></div></div>
+  <h3 class="subh">Custom export</h3><p class="hintp">Pick exactly what goes in one formatted file. Every row keeps its ID so items can be traced across sheets.</p>
+  <div class="fld"><label for="exp-name">File name</label><input type="text" id="exp-name" value="${esc(S.expName||defaultExportName())}"></div>
+  <div class="checks">${EXPORT_SETS.map(([k,l])=>`<button class="check" data-expset="${k}" aria-pressed="${S.exp.includes(k)}"><span class="box">${ic('check',12)}</span>${l}</button>`).join('')}</div>
+  <button class="pbtn" data-a="export-custom" ${S.exp.length?'':'disabled'}>Export selected</button>
+  ${undoBlock()}`)}
+ ${sec('widgets','Widgets and favourites','Favourites appear on the large widgets and log in one tap',`${isNativeApp()&&window.MMWidgets&&MMWidgets.available()?`<div class="toggle"><span>Favourites from widgets on this device<small>Lets the widgets add a favourite without opening the app. Turning it off stops it straight away.</small></span><button class="sw" data-widgeton aria-pressed="${S.widgetOn}" aria-label="Favourites from widgets"></button></div>`:`<p class="hintp">Widgets come with the iPhone, iPad and Mac app. Favourites you set here are shared with everyone in the household.</p>`}
+  <div class="srows">${S.favs.map((f,i)=>`<div class="frow"><span class="dot"><i style="background:${catColor(f.c)}"></i></span><input type="text" value="${esc(f.item)}" data-favf="item" data-i="${i}" aria-label="Favourite name"><label class="famt"><span class="pre">$</span><input type="text" inputmode="decimal" value="${f.a}" data-favf="a" data-i="${i}" aria-label="Amount"></label><select class="qasel" data-favf="c" data-i="${i}" aria-label="Category">${allCats().map(c=>opt(c,cn(c),f.c)).join('')}</select><button class="iconb" data-favdel="${i}" aria-label="Remove ${esc(f.item)}">${ic('close',14)}</button></div>`).join('')||'<p class="hintp">No favourites yet.</p>'}</div>
+  ${S.favs.length<6?`<button class="add sm" data-a="add-fav" style="margin-top:8px">${ic('plus',14)} Add a favourite</button>`:'<p class="hintp" style="margin-top:6px">Up to six favourites; the large widget shows the first three.</p>'}
+  ${widgetDevicesBlock()}`)}
+ ${sec('look','Appearance','This device only',`<div class="fld"><span class="lbl">Theme</span><div class="seg2"><button data-theme-set="light" aria-pressed="${S.theme==='light'}">Light</button><button data-theme-set="dark" aria-pressed="${S.theme==='dark'}">Dark</button><button data-theme-set="auto" aria-pressed="${S.theme==='auto'}">Match device</button></div></div>
+  <div class="fld"><span class="lbl">Round menu button on the</span><div class="seg2"><button data-hand="left" aria-pressed="${S.hand==='left'}">Left</button><button data-hand="right" aria-pressed="${S.hand==='right'}">Right</button></div></div>
+  <div class="fld" style="margin:0"><span class="lbl">Branding</span><p class="hintp" style="margin:0">${BRAND.light||BRAND.dark?`Logo found: ${[BRAND.light&&'brand/logo.png',BRAND.dark&&'brand/logo-on-dark.png'].filter(Boolean).join(' and ')}.`:'No logo yet. Add brand/logo.png to your GitHub repo (and optionally brand/logo-on-dark.png) and it appears on the sign-in screen and in the menu.'}</p></div>`)}
+ ${sec('account','Account and security',`Signed in as ${email}`,`<div class="fld"><span class="lbl">Sign out automatically after inactivity</span><div class="stepper"><button data-idle="-5" aria-label="Less">${ic('minus')}</button><input type="text" readonly value="${idle} minutes${idle===15?' (default)':''}" aria-label="Minutes"><button data-idle="5" aria-label="More">${ic('plus')}</button></div><p class="hintp" style="margin-top:6px">Applies to this device only.${bioOn?` With ${esc(B.label)} unlock on, the app locks instead of signing you out.`:''}</p></div>
+  ${bioBlock}
+  ${mfaBlock()}
+  ${S.resets.length?'<h3 class="subh">Household requests</h3>'+resetRequestsBlock():''}
+  <div class="btnrow"><button class="chip" data-a="signout">Sign out</button><button class="chip" data-a="privacy">Privacy policy</button></div>
+  <div class="danger"><b>Delete account</b><p>Permanently deletes your sign-in and removes you from this household. If you're the only member, the household and all its budget data are deleted too. If someone else is still a member, the household stays for them. This can't be undone.</p>
+  ${S.confirm==='delete'?`<label for="del-type" class="hintp">Type <b>DELETE</b> to confirm.</label><div class="addrow"><input type="text" id="del-type" autocomplete="off" autocapitalize="characters" aria-label="Type DELETE"><button class="chip warn" data-a="delete-yes">Delete permanently</button><button class="chip" data-a="cancel">Cancel</button></div>`:`<button class="chip warn" data-a="delete">Delete my account…</button>`}</div>`)}
+ </div><p class="note">Money Manifest version ${APP_VERSION}</p>`;}
+
+/* Two-step sign-in in Settings, drawn from S.mfa:
+   state idle | loading | error | off | on | enrol. When on: factors (every authenticator),
+   left (recovery codes unused, or null if mfa-recovery.sql hasn't been run), codes (a set just
+   made, shown once). Household reset requests are in S.resets (others) and S.myReset (yours). */
+const fmtWhen=s=>{const d=new Date(s);return isNaN(d)?'':d.toLocaleString('en-AU',{weekday:'short',day:'numeric',month:'short',hour:'numeric',minute:'2-digit'});};
+function mfaCodesPanel(codes){return `<div class="codes-panel"><p class="hintp"><b>Your recovery codes.</b> Each one works once, if you ever lose your authenticator. Save them somewhere safe, away from this device, such as your password manager or a printed copy. They won't be shown again.</p>
+ <div class="codes-grid">${codes.map(c=>`<code class="num">${esc(c)}</code>`).join('')}</div>
+ <div class="btnrow"><button class="chip" data-a="mfa-codes-copy">Copy all</button><button class="chip" data-a="mfa-codes-save">${ic('down',14)} Save as a file</button><button class="pbtn sm" data-a="mfa-codes-done">I've saved them</button></div></div>`;}
+function mfaEnrolBlock(M){const onIOS=isNativeApp()||/iPhone|iPad|Macintosh.*Mobile/.test(navigator.userAgent);
+ return `${M.adding?`<p class="hintp">Adding <b>${esc(M.name)}</b>.</p>`:''}
+ <ol class="mfa-steps"><li>${onIOS?'Tap <b>Add to Passwords</b>, or scan':'Scan'} this code with ${M.adding?'the other':'your'} authenticator app${onIOS?' on another device':''}.</li><li>Type the 6-digit code it shows, then <b>${M.adding?'Add':'Turn on'}</b>.</li></ol>
+ <div class="mfa-qr"><img id="mfa-qr" alt="QR code for your authenticator app"></div>
+ ${onIOS?`<button class="chip" data-a="mfa-add">Add to Passwords on this device</button>`:''}
+ <p class="hintp">Can't scan? Enter this key instead: <code class="mfa-secret">${esc(M.secret||'')}</code> <button class="lnk" data-a="mfa-copy">Copy</button></p>
+ <div class="addrow"><input type="text" id="mfa-code" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="6-digit code" aria-label="6-digit code"><button class="pbtn sm" data-a="mfa-verify">${M.adding?'Add':'Turn on'}</button><button class="chip" data-a="mfa-cancel">Cancel</button></div>${M.msg?`<p class="hintp err">${esc(M.msg)}</p>`:''}`;}
+function resetRequestsBlock(){if(!S.resets.length)return '';
+ return `<div class="reqs">${S.resets.map(r=>`<div class="confirm"><b>${esc(r.email||'A household member')}</b> asked on ${esc(fmtWhen(r.created_at))} to reset their two-step sign-in because they've lost their authenticator.
+  ${r.approved_at?`<br><span class="soft">You approved it. They can finish the reset from ${esc(fmtWhen(r.ready_at))}.</span><div><button class="chip" data-a="mfa-req-decline" data-id="${esc(r.id)}">Withdraw approval</button></div>`
+  :`<br><span class="soft">Only approve once you've checked with them in person or by phone. Approving lets them sign in with just Apple or Google, from 24 hours after they asked.</span><div><button class="chip warn" data-a="mfa-req-approve" data-id="${esc(r.id)}">Approve</button><button class="chip" data-a="mfa-req-decline" data-id="${esc(r.id)}">Decline</button></div>`}</div>`).join('')}</div>`;}
+function myResetNotice(){const r=S.myReset;if(!r||r.declined_at)return '';
+ return callout('warn',`A reset of your two-step sign-in was requested on ${esc(fmtWhen(r.created_at))}. If that wasn't you, cancel it now and tell your household. <button class="lnk" data-a="mfa-myreq-cancel">Cancel the request</button>`);}
+function mfaBlock(){const M=S.mfa;const h='<h3 class="subh">Two-step sign-in</h3>';
+ if(M.state==='idle'||M.state==='loading')return h+'<p class="hintp">Checking…</p>';
+ if(M.state==='error')return h+`<p class="hintp">Couldn't check two-step sign-in: ${esc(M.msg||'')}</p><button class="chip" data-a="mfa-reload">Try again</button>`;
+ if(M.state==='enrol')return h+mfaEnrolBlock(M);
+ if(M.state==='on'){const F=M.factors||[];
+  const rows=F.map(f=>`<div class="arow"><span class="dot">${ic('key',14)}</span><span><b>${esc(f.name||'Authenticator app')}</b><small>Added ${esc(new Date(f.created).toLocaleDateString('en-AU',{day:'numeric',month:'short',year:'numeric'}))}</small></span>${M.confirm&&M.confirm.rm===f.id?`<span class="btnrow" style="margin:0"><button class="chip warn" data-a="mfa-rm-yes" data-id="${esc(f.id)}">Remove</button><button class="chip" data-a="mfa-keep">Keep</button></span>`:`<button class="lnk" data-a="mfa-rm" data-id="${esc(f.id)}">Remove</button>`}</div>`).join('');
+  const rc=M.left===null?`<p class="hintp">Recovery codes need a database update (mfa-recovery.sql).</p>`
+   :M.codes?mfaCodesPanel(M.codes)
+   :`<div class="arow"><span class="dot">${ic('copy',14)}</span><span><b>Recovery codes</b><small>${M.left?`${M.left} of 10 left. Each works once if you lose your authenticator.`:'None yet. Make a set in case you lose your authenticator.'}</small></span>${M.confirm==='regen'?`<span class="btnrow" style="margin:0"><button class="chip warn" data-a="mfa-codes-make">Make new codes</button><button class="chip" data-a="mfa-keep">Cancel</button></span>`:`<button class="lnk" data-a="${M.left?'mfa-codes-regen':'mfa-codes-make'}">${M.left?'Make new codes':'Make codes'}</button>`}</div>${M.confirm==='regen'?'<p class="hintp">Your current codes stop working straight away.</p>':''}`;
+  return h+`<p class="hintp"><span class="pill ok">On</span> Each time you sign in, you also enter a 6-digit code from one of your authenticator apps.</p>
+  <div class="alist">${rows}</div>${M.naming?`<div class="fld" style="margin-top:8px"><label for="mfa-name">Name for the new authenticator</label><div class="addrow" style="margin-top:0"><input type="text" id="mfa-name" maxlength="40" placeholder="e.g. Sam's iPad or 1Password"><button class="pbtn sm" data-a="mfa-add-go">Continue</button><button class="chip" data-a="mfa-keep">Cancel</button></div></div>`:F.length<10?`<button class="add sm" data-a="mfa-add-another" style="margin:6px 0 4px">${ic('plus',14)} Add another authenticator</button><p class="hintp">A second one, on another device or in a password manager, means losing one phone doesn't lock you out.</p>`:''}
+  <div class="alist">${rc}</div>
+  ${M.confirm==='off'?`<div class="confirm">Turn off two-step sign-in for your account? Every authenticator and recovery code is removed, and signing in will only need Apple or Google.<div><button class="chip warn" data-a="mfa-off-yes">Turn off</button><button class="chip" data-a="mfa-keep">Keep it on</button></div></div>`:`<button class="chip" data-a="mfa-off" style="margin-top:8px">Turn off…</button>`}${M.msg?`<p class="hintp" style="margin-top:8px">${esc(M.msg)}</p>`:''}`;}
+ return h+`<p class="hintp">Adds a 6-digit code from an authenticator app each time you sign in: the Passwords app on iPhone, iPad and Mac, Google Authenticator or 1Password all work. Optional, and just for your account.</p><button class="chip" data-a="mfa-setup">${ic('plus',14)} Set up two-step sign-in</button>${M.msg?`<p class="hintp" style="margin-top:8px">${esc(M.msg)}</p>`:''}`;}
+
+async function loadMfaState(){
+ if(S.mfa.state==='enrol'||S.mfa.codes)return;
+ S.mfa={state:'loading'};
+ try{const {data,error}=await sb.auth.mfa.listFactors();if(error)throw error;
+  const F=((data&&data.totp)||[]).filter(f=>f.status==='verified').map(f=>({id:f.id,name:f.friendly_name,created:f.created_at}));
+  if(!F.length)S.mfa={state:'off'};
+  else{let left=null;try{const r=await sb.rpc('recovery_codes_remaining');if(!r.error)left=r.data||0;}catch(e){}
+   S.mfa={state:'on',factors:F,left};}}
+ catch(e){S.mfa={state:'error',msg:e.message||String(e)};}
+ if(S.view==='setup')render();
+ loadResets();}
+let resetsLoadedAt=0;
+async function loadResets(force){
+ if(!force&&Date.now()-resetsLoadedAt<20000)return;resetsLoadedAt=Date.now();
+ try{const [a,b]=await Promise.all([sb.rpc('pending_mfa_resets'),sb.rpc('mfa_reset_info')]);
+  const before=JSON.stringify([S.resets,S.myReset]);
+  S.resets=a.error?[]:(a.data||[]);S.myReset=b.error?null:((b.data&&b.data.request)||null);
+  if(JSON.stringify([S.resets,S.myReset])!==before&&(S.view==='home'||S.view==='setup'))render();}
+ catch(e){/* recovery not set up yet: nothing to show */}}
+async function saveTextFile(name,text){
+ if(isNativeApp()){const FS=nativePlugin('Filesystem'),Share=nativePlugin('Share');if(!FS||!Share)return toast('Use Copy all instead.');
+  const written=await FS.writeFile({path:name,data:btoa(unescape(encodeURIComponent(text))),directory:'CACHE'});try{await Share.share({title:name,files:[written.uri]});}catch(e){}return;}
+ const url=URL.createObjectURL(new Blob([text],{type:'text/plain'}));const a=document.createElement('a');a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),2000);}
+async function makeRecoveryCodes(){const M=S.mfa;M.confirm=null;
+ const {data,error}=await sb.rpc('generate_recovery_codes');
+ if(error){M.msg='Couldn\'t make recovery codes: '+error.message;return render();}
+ M.codes=data;M.left=10;M.msg='';render();}
+async function mfaAction(a,t){const M=S.mfa,id=t&&t.dataset?t.dataset.id:null;
+ if(a==='mfa-reload')return loadMfaState();
+ if(a==='mfa-keep'){M.confirm=null;M.naming=false;return render();}
+ if(a==='mfa-add-another'){M.naming=true;render();const el=$('mfa-name');el&&el.focus();return;}
+ if(a==='mfa-setup'||a==='mfa-add-go'){const adding=a==='mfa-add-go',prev=M;const want=adding&&$('mfa-name')?$('mfa-name').value.trim().slice(0,40):'';prev.naming=false;S.mfa={state:'loading'};render();
+  try{const {data:list}=await sb.auth.mfa.listFactors();
+   for(const f of ((list&&list.all)||[]).filter(f=>f.factor_type==='totp'&&f.status!=='verified'))await sb.auth.mfa.unenroll({factorId:f.id});
+   const used=new Set(((list&&list.all)||[]).filter(f=>f.status==='verified').map(f=>f.friendly_name));
+   const base=want||'Authenticator app';let name=base,n=2;while(used.has(name))name=(want?base+' ':'Authenticator ')+(n++);
+   const {data,error}=await sb.auth.mfa.enroll({factorType:'totp',friendlyName:name,issuer:'Money Manifest'});if(error)throw error;
+   S.mfa={state:'enrol',adding,id:data.id,name,qr:data.totp.qr_code,secret:data.totp.secret,uri:data.totp.uri};}
+  catch(e){S.mfa=adding?Object.assign(prev,{msg:'Couldn\'t start: '+(e.message||e)}):{state:'off',msg:'Couldn\'t start set-up: '+(e.message||e)};}
+  return render();}
+ if(a==='mfa-cancel'){if(M.id)await sb.auth.mfa.unenroll({factorId:M.id});S.mfa={state:'idle'};return loadMfaState();}
+ if(a==='mfa-copy'){(navigator.clipboard?navigator.clipboard.writeText(M.secret):Promise.reject()).then(()=>toast('Key copied')).catch(()=>toast('Copy failed; the key is shown on screen'));return;}
+ if(a==='mfa-add'){if(M.uri){const l=document.createElement('a');l.href=M.uri;document.body.appendChild(l);l.click();l.remove();}return;}
+ if(a==='mfa-verify'){const code=String($('mfa-code').value||'').replace(/\D/g,'');
+  if(code.length!==6){M.msg='Enter all 6 digits.';return render();}
+  const r=await sb.auth.mfa.challengeAndVerify({factorId:M.id,code});
+  if(r.error){M.msg='That code didn\'t work. Check the time on your device is set automatically, and try the current code.';return render();}
+  const {data:s}=await sb.auth.getSession();if(s&&s.session)session=s.session;
+  const first=!M.adding;S.mfa={state:'idle'};await loadMfaState();
+  if(first&&S.mfa.state==='on'&&S.mfa.left!==null){await makeRecoveryCodes();S.mfa.msg='Two-step sign-in is on. You\'ll be asked for a code next time you sign in.';return render();}
+  S.mfa.msg=first?'Two-step sign-in is on.':'Authenticator added. Either one now works when you sign in.';return render();}
+ if(a==='mfa-codes-regen'){M.confirm='regen';return render();}
+ if(a==='mfa-codes-make')return makeRecoveryCodes();
+ if(a==='mfa-codes-copy'){(navigator.clipboard?navigator.clipboard.writeText(M.codes.join('\n')):Promise.reject()).then(()=>toast('Recovery codes copied')).catch(()=>toast('Copy failed; write them down from the screen'));return;}
+ if(a==='mfa-codes-save')return saveTextFile('Money Manifest recovery codes.txt',`Money Manifest recovery codes for ${(session&&session.user&&session.user.email)||'your account'}\nMade ${new Date().toLocaleString('en-AU')}\nEach code works once. Keep them somewhere safe.\n\n${M.codes.join('\n')}\n`);
+ if(a==='mfa-codes-done'){M.codes=null;return render();}
+ if(a==='mfa-rm'){M.confirm={rm:id};return render();}
+ if(a==='mfa-rm-yes'){M.confirm=null;
+  if((M.factors||[]).length<=1)return mfaAction('mfa-off-yes');
+  const {error}=await sb.auth.mfa.unenroll({factorId:id});M.msg=error?'Couldn\'t remove it: '+error.message:'Authenticator removed.';
+  const msg=M.msg;S.mfa={state:'idle'};await loadMfaState();S.mfa.msg=msg;return render();}
+ if(a==='mfa-off'){M.confirm='off';return render();}
+ if(a==='mfa-off-yes'){M.confirm=null;
+  try{await sb.rpc('delete_recovery_codes');}catch(e){}
+  for(const f of (M.factors||[])){const {error}=await sb.auth.mfa.unenroll({factorId:f.id});if(error){M.msg='Couldn\'t turn it off: '+error.message;return render();}}
+  try{await sb.auth.refreshSession();}catch(e){}
+  S.mfa={state:'off',msg:'Two-step sign-in is off.'};return render();}
+ if(a==='mfa-req-approve'||a==='mfa-req-decline'){const {error}=await sb.rpc('answer_mfa_reset',{p_id:id,p_approve:a==='mfa-req-approve'});
+  if(error)toast('Couldn\'t answer that request: '+error.message);else toast(a==='mfa-req-approve'?'Approved. They can finish the reset 24 hours after they asked.':'Request declined.');
+  await loadResets(true);return render();}
+ if(a==='mfa-myreq-cancel'){await sb.rpc('cancel_mfa_reset');toast('Reset request cancelled.');await loadResets(true);return render();}}
+
+/* ---------- Household members, invites, the two-step rule, widget devices, undo ---------- */
+function inviteBlock(){const exp=household.invite_expires_at?new Date(household.invite_expires_at):null;const live=exp&&exp>new Date();
+ const left=live?Math.max(1,Math.round((exp-new Date())/36e5)):0;
+ return `<p class="hintp">Share this code so someone can ask to join. It works once and expires after 48 hours; you'll approve them before they see anything.</p>
+ ${live?`<div class="code"><b class="num">${esc(household.invite_code||'')}</b><button class="chip" data-a="copy-code">Copy</button>${S.confirm==='code'?`<button class="chip warn" data-a="new-code-yes">Replace code</button><button class="chip" data-a="cancel">Keep</button>`:`<button class="chip" data-a="new-code">New code</button>`}</div><p class="hintp" style="margin-top:6px">${S.confirm==='code'?'The current code will stop working.':`Expires in about ${plural(left,'hour')}.`}</p>`
+ :`<div class="code"><span class="soft">No active invite code.</span><button class="chip" data-a="new-code-yes">${ic('plus',14)} Make an invite code</button></div>`}`;}
+function membersBlock(){const L=S.members;if(!L)return '<p class="hintp">Loading members…</p>';
+ return `<div class="alist">${L.map(m=>`<div class="arow"><span class="dot">${ic('setup',14)}</span><span><b>${esc(m.email||'Member')}${m.is_me?' (you)':''}</b><small>${m.approved?`Joined ${esc(new Date(m.joined_at).toLocaleDateString('en-AU',{day:'numeric',month:'short',year:'numeric'}))} · two-step ${m.uses_mfa?'on':'off'}`:'Waiting for approval'}</small></span>${m.is_me?'<span></span>':!m.approved?`<span class="btnrow" style="margin:0"><button class="chip warn" data-a="mem-approve" data-id="${esc(m.user_id)}">Approve</button><button class="chip" data-a="mem-remove-yes" data-id="${esc(m.user_id)}">Decline</button></span>`:S.confirm&&S.confirm.mem===m.user_id?`<span class="btnrow" style="margin:0"><button class="chip warn" data-a="mem-remove-yes" data-id="${esc(m.user_id)}">Remove</button><button class="chip" data-a="cancel">Keep</button></span>`:`<button class="lnk" data-a="mem-remove" data-id="${esc(m.user_id)}">Remove</button>`}</div>`).join('')}</div>
+ ${S.confirm&&S.confirm.mem?'<p class="hintp">They lose access straight away, and their widgets stop working. The household\'s data stays.</p>':''}`;}
+function pendingMembersNotice(){const P=(S.members||[]).filter(m=>!m.approved);if(!P.length)return '';
+ return P.map(m=>`<div class="confirm"><b>${esc(m.email||'Someone')}</b> used your invite code and is asking to join ${esc(S.budgetName)}. Only approve people you know: they'll be able to see and change everything.<div><button class="chip warn" data-a="mem-approve" data-id="${esc(m.user_id)}">Approve</button><button class="chip" data-a="mem-remove-yes" data-id="${esc(m.user_id)}">Decline</button></div></div>`).join('');}
+function requireMfaBlock(){const on=!!household.require_mfa,me=S.mfa.state==='on';
+ return `<div class="toggle"><span>Everyone must use two-step sign-in<small>${on?'On. Anyone without it is asked to set it up before they see anything.':'Members without two-step sign-in will be asked to set it up before they can open the budget.'}${me?'':' Turn it on for yourself first (Account and security).'}</small></span><button class="sw" data-a="req-mfa" aria-pressed="${on}" aria-label="Everyone must use two-step sign-in"${me||on?'':' disabled'}></button></div>
+ ${S.confirm==='req-mfa'?`<div class="confirm">${on?'Stop requiring two-step sign-in for everyone?':`Require two-step sign-in for everyone? ${plural((S.members||[]).filter(m=>m.approved&&!m.uses_mfa).length,'member')} without it will need to set it up next time they open the app.`}<div><button class="chip warn" data-a="req-mfa-yes">${on?'Stop requiring':'Require it'}</button><button class="chip" data-a="cancel">Cancel</button></div></div>`:''}`;}
+function widgetDevicesBlock(){const D=S.widgetDevices;if(!D||!D.length)return '';const me=session&&session.user&&session.user.id;
+ return `<h3 class="subh">Devices with widget favourites</h3><div class="alist">${D.map(d=>`<div class="arow"><span class="dot">${ic('widgets',14)}</span><span><b>${esc(d.label||'Device')}${d.user_id===me?'':' · another member'}</b><small>Added ${esc(new Date(d.created_at).toLocaleDateString('en-AU',{day:'numeric',month:'short'}))}${d.last_used_at?` · last used ${esc(fmtWhen(d.last_used_at))}`:''}</small></span>${d.user_id===me?`<button class="lnk" data-a="wdev-remove" data-id="${esc(d.id)}">Remove</button>`:'<span></span>'}</div>`).join('')}</div><p class="hintp">Lost a phone? Remove it here and its widgets stop adding spending straight away.</p>`;}
+function undoBlock(){const T=S.trash,V=S.versions,label={expenses:'Bill',earners:'Pay',savings_buckets:'Savings goal',actuals:'Spending'};
+ if(!T)return `<h3 class="subh">Recently deleted</h3><p class="hintp">Bills, pay, savings goals and spending removed in the last 30 days, and earlier versions of the shared settings (people, categories, accounts, scenarios).</p><button class="chip" data-a="undo-load">Show recently deleted</button>`;
+ return `<h3 class="subh">Recently deleted</h3>${T.length?`<div class="alist">${T.slice(0,50).map(d=>`<div class="arow"><span class="dot">${ic('close',12)}</span><span><b>${esc(d.label)}${d.amount!=null?` · ${money(+d.amount,2)}`:''}</b><small>${esc(label[d.table_name]||d.table_name)} · deleted ${esc(fmtWhen(d.deleted_at))}${d.deleted_by_email?' by '+esc(d.deleted_by_email):''}</small></span><button class="lnk" data-a="undo-restore" data-id="${esc(d.id)}">Restore</button></div>`).join('')}</div>`:'<p class="hintp">Nothing deleted in the last 30 days.</p>'}
+ <h3 class="subh">Earlier versions of the settings</h3>${V&&V.length?`<div class="alist">${V.slice(0,20).map(v=>`<div class="arow"><span class="dot">${ic('setup',12)}</span><span><b>${esc(fmtWhen(v.saved_at))}</b><small>${plural(v.people,'person','people')} · ${plural(v.categories,'category','categories')} · ${plural(v.accounts,'account')} · ${plural(v.scenarios,'scenario')}${v.saved_by_email?' · changed by '+esc(v.saved_by_email):''}</small></span>${S.confirm&&S.confirm.ver===v.id?`<span class="btnrow" style="margin:0"><button class="chip warn" data-a="ver-restore-yes" data-id="${esc(v.id)}">Restore</button><button class="chip" data-a="cancel">Cancel</button></span>`:`<button class="lnk" data-a="ver-restore" data-id="${esc(v.id)}">Restore</button>`}</div>`).join('')}</div>${S.confirm&&S.confirm.ver?'<p class="hintp">Replaces people, categories, colours, accounts, scenarios, forecast settings and favourites with that version. The current version is kept, so this can be undone.</p>':''}`:'<p class="hintp">No earlier versions yet.</p>'}`;}
+let extrasLoadedAt=0;
+async function loadHouseholdExtras(force){
+ if(!household||(!force&&Date.now()-extrasLoadedAt<20000))return;extrasLoadedAt=Date.now();
+ const [m,w,h]=await Promise.all([sb.rpc('household_members_list'),sb.from('widget_devices').select('id,label,user_id,created_at,last_used_at').eq('household_id',household.id),sb.from('households').select('*').eq('id',household.id).maybeSingle()]);
+ if(!m.error)S.members=m.data||[];if(!w.error)S.widgetDevices=w.data||[];if(!h.error&&h.data)Object.assign(household,h.data);
+ if(S.view==='home'||S.view==='setup')render();}
+async function houseAction(a,t){const id=t&&t.dataset?t.dataset.id:null;
+ if(a==='mem-approve'||a==='mem-remove-yes'){S.confirm=null;const {error}=await sb.rpc('answer_member',{p_user:id,p_approve:a==='mem-approve'});
+  toast(error?'Couldn\'t do that: '+error.message:a==='mem-approve'?'Approved. They can now open the budget.':'Removed from the household.');return loadHouseholdExtras(true);}
+ if(a==='mem-remove'){S.confirm={mem:id};return render();}
+ if(a==='req-mfa'){S.confirm='req-mfa';return render();}
+ if(a==='req-mfa-yes'){S.confirm=null;const {error}=await sb.rpc('set_household_require_mfa',{p_on:!household.require_mfa});
+  if(error)return toast('Couldn\'t change it: '+error.message);household.require_mfa=!household.require_mfa;render();return toast(household.require_mfa?'Two-step sign-in is now required for everyone.':'Two-step sign-in is optional again.');}
+ if(a==='wdev-remove'){const {error}=await sb.from('widget_devices').delete().eq('id',id);
+  if(!error&&window.MMWidgets&&MMWidgets.available()){try{if(await MMWidgets.enabled())S.widgetOn=await MMWidgets.enabled();}catch(e){}}
+  toast(error?'Couldn\'t remove it: '+error.message:'Removed. That device\'s widgets can no longer add spending.');return loadHouseholdExtras(true);}
+ if(a==='undo-load'){const [d,v]=await Promise.all([sb.rpc('list_deleted'),sb.rpc('list_settings_versions')]);
+  if(d.error)return toast('Recently deleted needs a database update (security-hardening.sql).');S.trash=d.data||[];S.versions=v.error?[]:(v.data||[]);return render();}
+ if(a==='undo-restore'||a==='ver-restore-yes'){S.confirm=null;
+  for(let i=0;i<30&&hasPendingLocalChanges();i++)await new Promise(r=>setTimeout(r,100));
+  const r=a==='undo-restore'?await sb.rpc('restore_deleted',{p_id:+id}):await sb.rpc('restore_settings_version',{p_id:+id});
+  if(r.error)return toast('Couldn\'t restore: '+r.error.message);
+  await loadLedgerFromServer();S.trash=null;S.versions=null;await houseAction('undo-load');return toast('Restored.');}
+ if(a==='ver-restore'){S.confirm={ver:+id};return render();}}
+
+/* ---------- rendering ---------- */
+const RENDER={widgets:vWidgets,habits:vHabits,home:vHome,map:vMap,bills:vBills,acct:vAcct,spend:vSpend,pay:vPay,save:vSave,plan:vPlan,whatif:vWhatif,flow:vFlow,setup:vSetup};
+const figRO=new ResizeObserver(es=>es.forEach(e=>{const f=FIG[e.target.dataset.fig];f&&f(e.target);}));
+function render(){figRO.disconnect();const ae=document.activeElement,fk=ae&&ae.dataset&&ae.dataset.bf?`[data-bf="${CSS.escape(ae.dataset.bf)}"][data-id="${CSS.escape(ae.dataset.id)}"]`:null;$('app').innerHTML=RENDER[S.view]();if(fk){const n=document.querySelector(fk);if(n){n.focus();if(n.select&&n.tagName==='INPUT')n.select();}}
+ const nb=k=>`<button class="nav" data-go="${k}" aria-current="${S.view===k?'page':'false'}" title="${VL[k]}">${ic(k,18)}<span>${VL[k]}</span></button>`;
+ $('side').innerHTML=`<div class="side-top"><div class="brand"><span class="brand-logo-slot side-logo" data-bg="${darkMode()?'dark':'light'}"></span><b>Money Manifest</b><small>${esc(S.budgetName)}</small></div><button class="ptog" data-collapse aria-label="Close menu">${ic('panel',17)}</button></div><div class="slab">Overview</div>${nb('home')}${nb('map')}<div class="slab">Money</div>${['pay','bills','acct','spend','habits'].map(nb).join('')}<div class="slab">Saving</div>${['save','plan'].map(nb).join('')}<div class="slab">Planning</div>${['whatif','flow'].map(nb).join('')}<div class="slab">App</div>${nb('widgets')}${nb('setup')}<div class="user"><span>${esc((session&&session.user&&session.user.email)||'')}<small id="saveNote" class="${SYNC_NOTE.err?'err':''}">${esc(SYNC_NOTE.text)}</small></span><button class="lnk" data-a="privacy">Privacy</button></div>`;
+ applyBrandLogo();if(S.mfa.state==='enrol'&&$('mfa-qr'))$('mfa-qr').src=S.mfa.qr;
+ if(S.view==='map'){const keep=home&&home.stack().map(n=>n.key);home=Burst($('hsvg'),$('hctr'),{valueOnly:true,root:homeTree(),path:keep,onLeaf:leaf,onChange:homeSide});homeSide(home.stack());}else home=null;
+ document.querySelectorAll('[data-fig]').forEach(el=>figRO.observe(el));fitSelects();
+ menu&&menu.setRoot(menuTree());
+ saveIfChanged();}
+
+/* ---------- round thumb menu ---------- */
+function menuTree(){const sec=k=>({key:k,label:VL[k],icon:k,value:1,color:'',fill:S.view===k?'color-mix(in srgb,var(--sky) 55%,var(--panel))':'var(--panel)',tc:'var(--ink)',leaf:{go:k}});
+ const grp=(key,label,ks,mix)=>({key,label,value:ks.length,fill:`color-mix(in srgb,var(--pri) ${mix}%,var(--mid))`,tc:'var(--onpri)',color:'',children:ks.map(sec)});
+ return{key:'m',label:'Close',big:'',hint:'',children:[grp('g-money','Money',['pay','bills','acct','spend','habits'],100),grp('g-save','Saving',['save','plan'],75),grp('g-plan','Planning',['whatif','flow'],100),grp('g-app','Overview',['home','map','widgets','setup'],75)]};}
+let menu=null;
+function setMenu(open){document.body.classList.toggle('menu',open);$('fab').setAttribute('aria-expanded',open);$('fab').setAttribute('aria-label',open?'Close menu':'Open menu');
+ if(open){if(!menu)menu=Burst($('msvg'),$('mctr'),{root:menuTree(),radii:[.28,.52,1],onLeaf:leaf,onCentre:()=>setMenu(false),backText:'Back'});else{menu.go(0);menu.redraw();}}}
+function drawer(o){document.body.classList.toggle('drawer',o);}
+function go(v){S.view=v;S.confirm=null;setMenu(false);drawer(false);closeSheet();if(v==='setup')loadMfaState();if(v==='home')loadResets();if(v==='home'||v==='setup')loadHouseholdExtras();render();scrollTo(0,0);}
+
+/* ---------- slide-up editor ---------- */
+function seg(name,opts,val){return `<div class="seg2">${opts.map(([v,l])=>`<button data-set="${name}" data-v="${esc(v)}" aria-pressed="${String(val)===String(v)}">${esc(l)}</button>`).join('')}</div>`;}
+function stepper(key,val,label,st){return `<div class="fld"><span class="lbl">${label}</span><div class="stepper"><button data-step="${key}" data-d="-1" data-st="${st}" aria-label="Decrease">${ic('minus',22)}</button><input type="text" inputmode="decimal" id="f-${key}" data-num="${key}" value="${val}" aria-label="${label}"><button data-step="${key}" data-d="1" data-st="${st}" aria-label="Increase">${ic('plus',22)}</button></div></div>`;}
+const text=(key,val,label,ph)=>`<div class="fld"><label for="f-${key}">${label}</label><input type="text" id="f-${key}" data-sf="${key}" value="${esc(val)}" placeholder="${esc(ph||'')}"></div>`;
+const chipsSel=(key,opts,val)=>`<div class="chips wrap">${opts.map(([v,l])=>`<button class="chip" data-set="${key}" data-v="${esc(v)}" aria-pressed="${String(val)===String(v)}">${esc(l)}</button>`).join('')}</div>`;
+const swatches=(key,val)=>`<div class="swatches">${allCats().map(k=>`<button data-set="${key}" data-v="${esc(k)}" aria-pressed="${val===k}"><i style="background:${catColor(k)}"></i>${esc(cn(k))}</button>`).join('')}</div>`;
+function openSheet(kind,id,cat,draft){const sc=scen();let d,title,h='',canDel=!!id;
+ const list={bill:S.bills,sbill:sc&&sc.bills,actual:S.actuals,earner:S.earners,goal:S.buckets}[kind];const ex=id&&list?list.find(x=>x.id===id):null;
+ if(kind==='bill'||kind==='sbill'){d=draft||(ex?{...ex}:{n:'',c:cat||Object.keys(CATS)[0]||'BILLS',a:0,f:'monthly',p:'All',acc:'',done:false});title=ex?'Edit bill':`New bill${cat?' in '+esc(cn(cat)):''}`;
+  h=text('n',d.n,'Item','e.g. Water')+stepper('a',d.a,'Amount each time ($)',5)+`<div class="fld"><span class="lbl">How often</span>${seg('f',[['monthly','Monthly'],['yearly','Yearly']],d.f)}</div><div class="fld"><span class="lbl">Category</span>${swatches('c',d.c)}</div><div class="fld"><span class="lbl">Who</span>${seg('p',[['All','All'],...S.people.map(p=>[p.n,p.n])],d.p)}</div>`+
+  (kind==='bill'?`<div class="fld"><span class="lbl">Account</span>${chipsSel('acc',[['','Not assigned'],...S.accounts.map(a=>[a.id,a.n])],d.acc)}</div><div class="toggle"><span>Done<small>Tick once it's been paid or transferred</small></span><button class="sw" data-tog="done" aria-pressed="${d.done}" aria-label="Done"></button></div><div style="height:8px"></div>`:'');}
+ if(kind==='actual'){d=draft||(ex?{...ex,tags:[...(ex.tags||[])],files:[...(ex.files||[])]}:{c:cat||(CATS.EXPENSES?'EXPENSES':allCats()[0]||'EXPENSES'),item:'',a:0,date:TODAY,loc:'',tags:[],files:[]});title=ex?'Edit transaction':`New transaction${cat?' in '+esc(cn(cat)):''}`;
+  const dd=parseYmd(d.date);S.sheet={kind,id,d,cal:{y:dd.getFullYear(),m:dd.getMonth()}};
+  h=`<div class="fld"><span class="lbl">Date · <b id="f-datelbl">${esc(fmtDate(d.date))}</b></span><div class="btnrow" style="margin:0 0 6px"><button class="chip" data-dq="0">Today</button><button class="chip" data-dq="1">Yesterday</button></div><div class="cal" id="cal">${calInner()}</div></div>`+stepper('a',d.a,'Cost ($)',1)+text('item',d.item,'Description','e.g. Woolworths')+text('loc',d.loc,'Location','e.g. Brunswick')+
+  `<div class="fld"><span class="lbl">Category</span>${swatches('c',d.c)}<div class="addrow"><input type="text" id="f-newcat" placeholder="Or a new category name" aria-label="New category"></div></div>
+  <div class="fld"><span class="lbl">Tags, for filtering</span><div class="chips wrap" id="f-tags">${tagChips(d)}</div><div class="addrow"><input type="text" id="f-newtag" placeholder="Add a tag, e.g. work" aria-label="New tag"><button class="chip" data-a="add-tag">${ic('plus',13)} Tag</button></div></div>
+  <div class="fld"><span class="lbl">Attachments</span><div class="atts" id="f-atts">${filesHTML()}</div><div class="btnrow" style="margin:6px 0 0"><label class="chip filechip">${ic('camera',13)} Photo<input type="file" id="f-photo" accept="image/*" capture="environment"></label><label class="chip filechip">${ic('clip',13)} File<input type="file" id="f-files" accept="image/*,application/pdf" multiple></label></div></div>`;}
+ if(kind==='earner'){d=draft||(ex?{...ex}:{n:'',f:'fortnightly',pay:0});title=ex?`${esc(d.n)}'s pay`:'New earner';
+  h=text('n',d.n,'Name','e.g. Sam')+`<div class="fld"><span class="lbl">Paid</span>${seg('f',[['fortnightly','Fortnightly'],['monthly','Monthly']],d.f)}</div>`+stepper('pay',d.pay,'Amount per pay ($)',50)+`<p class="hintp" id="f-pm">${money(d.pay*PPM[d.f],2)} a month</p>`;}
+ if(kind==='goal'){d=draft||(ex?{...ex,split:{...ex.split}}:{n:'',m:100,start:0,target:5000,split:{}});title=ex?'Edit goal':'New savings goal';
+  const sp=bucketSplit(d);const two=S.people.length===2;
+  h=text('n',d.n,'Goal name','e.g. New car')+stepper('target',d.target,'Target ($)',500)+stepper('m',d.m,'Monthly contribution ($)',25)+stepper('start',d.start,'Saved so far ($)',100)+
+  (S.people.length?`<div class="fld"><span class="lbl">Split</span>${two?`<div class="split"><span>${esc(S.people[0].n)} <b class="num" id="sp-0">${Math.round(sp[S.people[0].n])}%</b></span><input type="range" min="0" max="100" step="5" value="${sp[S.people[0].n]}" data-range="split" aria-label="${esc(S.people[0].n)}'s share"><span>${esc(S.people[1].n)} <b class="num" id="sp-1">${Math.round(sp[S.people[1].n])}%</b></span></div>`:`<div class="pct-grid">${S.people.map(p=>`<label>${esc(p.n)}<input type="text" inputmode="decimal" value="${Math.round(sp[p.n]*10)/10}" data-splitp="${esc(p.n)}">%</label>`).join('')}</div>`}<button class="lnk" data-a="split-even" style="padding-left:0">Split evenly</button></div>`:'<p class="hintp">Add people in Settings to split this goal between them.</p>');}
+ if(kind!=='actual')S.sheet={kind,id,d};
+ $('sheet').innerHTML=`<div class="grab"></div><h2>${title}<button class="back" data-close aria-label="Close">${ic('close',18)}</button></h2><div class="sbody" id="sbody">${h}</div><div class="acts">${canDel?`<button class="del" data-del>Delete</button>`:`<button data-close>Cancel</button>`}<button class="go" data-save>Save</button></div>`;
+ $('sbody').scrollTop=0;document.body.classList.add('sheeton');setMenu(false);loadThumbs();}
+function tagChips(d){const ts=Array.from(new Set([...allTags(),...(d.tags||[])])).sort();return ts.map(t=>`<button class="chip" data-tag="${esc(t)}" aria-pressed="${(d.tags||[]).includes(t)}">#${esc(t)}</button>`).join('')||'<span class="hintp" style="margin:0">No tags yet</span>';}
+function closeSheet(){document.body.classList.remove('sheeton');S.sheet=null;}
+function bump(key,dir,st){const el=$('f-'+key);let v=parseFloat(el.value)||0;v=Math.max(0,Math.round((v+dir*st)/st)*st);el.value=v;S.sheet.d[key]=v;if(key==='pay'&&$('f-pm'))$('f-pm').textContent=money(v*PPM[S.sheet.d.f],2)+' a month';}
+function saveSheet(){const {kind,id,d}=S.sheet;const sc=scen();
+ if((kind==='bill'||kind==='sbill'||kind==='earner'||kind==='goal')&&!String(d.n||'').trim())d.n=kind==='earner'?'New earner':kind==='goal'?'New goal':'New item';
+ if(kind==='actual'){const nt=$('f-newtag').value.trim().replace(/^#/,'').toLowerCase().slice(0,30);if(nt&&!d.tags.includes(nt))d.tags.push(nt);const nc=normCat($('f-newcat').value);if(nc){d.c=nc;if(!CATS[nc])CATS[nc]=defaultCatColor(nc);}d.loc=String(d.loc||'').slice(0,120);}
+ const list={bill:S.bills,sbill:sc&&sc.bills,actual:S.actuals,earner:S.earners,goal:S.buckets}[kind];
+ let removed=[];if(id){const i=list.findIndex(x=>x.id===id);if(kind==='actual'&&i>=0){const keep=new Set((d.files||[]).map(f=>f.path).filter(Boolean));removed=(list[i].files||[]).map(f=>f.path).filter(p=>p&&!keep.has(p));}if(i>=0)list[i]=d;else list.push(d);}else{d.id=uid();list.push(d);}
+ if(kind==='actual'&&d.date&&!d.date.startsWith(curMonth()))S.month=d.date.slice(0,7);
+ closeSheet();render();toast('Saved');if(kind==='actual'){removeStoredFiles(removed);uploadPendingFiles(d);}}
+
+/* ---------- privacy policy, shown inside the app ---------- */
+async function openPrivacy(){$('pphost').innerHTML=`<section class="ppage" id="ppage" role="dialog" aria-modal="true" aria-labelledby="pp-title"><header class="top glass hasback"><button class="ptog" data-a="privacy-close" aria-label="Close privacy policy">${ic('back',18)}</button><h1 id="pp-title">Privacy policy<small id="pp-sub"></small></h1></header><div class="canvas pp" id="pp-body"><p class="soft">Loading…</p></div></section>`;document.body.classList.add('ppon');setMenu(false);drawer(false);closeSheet();$('ppage').scrollTop=0;$('ppage').querySelector('.ptog').focus();
+ try{const r=await fetch('privacy.html',{cache:'no-cache'});if(!r.ok)throw new Error(r.status);const doc=new DOMParser().parseFromString(await r.text(),'text/html');
+  doc.querySelectorAll('script,style,link,iframe,object,embed,form').forEach(n=>n.remove());doc.querySelectorAll('*').forEach(n=>[...n.attributes].forEach(at=>{if(/^on/i.test(at.name)||/^javascript:/i.test(at.value))n.removeAttribute(at.name);}));
+  const h1=doc.querySelector('h1');if(h1)h1.remove();const upd=[...doc.querySelectorAll('p')].find(p=>/last updated/i.test(p.textContent));if(upd){$('pp-sub').textContent=upd.textContent.trim();upd.remove();}
+  const root=doc.querySelector('main')||doc.querySelector('.wrap')||doc.body;const body=$('pp-body');if(body)body.innerHTML=root.innerHTML;
+  body&&body.querySelectorAll('a[href]').forEach(a=>{a.target='_blank';a.rel='noopener';});}
+ catch(e){const body=$('pp-body');if(body)body.innerHTML=`<p>The privacy policy couldn't be loaded. It's also at <a href="${esc(new URL('privacy.html',PUBLIC_SITE_URL).href)}" target="_blank" rel="noopener">${esc(new URL('privacy.html',PUBLIC_SITE_URL).href)}</a>.</p>`;}}
+function closePrivacy(){document.body.classList.remove('ppon');setTimeout(()=>{if(!document.body.classList.contains('ppon'))$('pphost').innerHTML='';},300);}
+/* ---------- actions ---------- */
+function parsePaste(txt){let n=0;txt.split(/\r?\n/).map(l=>l.trim()).filter(Boolean).forEach(l=>{const p=l.includes('\t')?l.split('\t'):l.split(',');let c,item,a;if(p.length>=3)[c,item,a]=p;else if(p.length===2){c='UNSORTED';[item,a]=p;}else return;c=String(c).trim()||'UNSORTED';item=String(item).trim();const v=parseFloat(String(a).replace(/[^0-9.\-]/g,''))||0;if(!item)return;
+  c=normCat(c);if(!CATS[c])CATS[c]=defaultCatColor(c);S.actuals.push({id:uid(),c,item:item.slice(0,200),a:Math.round(Math.abs(v)*100)/100,date:TODAY,loc:'',tags:[],files:[]});n++;});return n;}
+function act(a,t){const sc=scen();
+ if(/^mfa-/.test(a))return mfaAction(a,t);
+ if(/^(mem-|req-mfa|wdev-|undo-|ver-)/.test(a))return houseAction(a,t);
+ switch(a){
+ case 'scan':return scanReceipt();
+ case 'sample-yes':S.confirm=null;loadSampleData();render();return toast('Sample household added.');
+ case 'cancel':S.confirm=null;return render();
+ case 'privacy':return openPrivacy();
+ case 'privacy-close':return closePrivacy();
+ case 'add-acc':{const v=$('new-acc').value.trim();if(!v)return;S.accounts.push({id:uid(),n:v,d:''});return render();}
+ case 'accdel-yes':{const id=S.confirm.acc;S.accounts=S.accounts.filter(x=>x.id!==id);S.bills.forEach(b=>{if(b.acc===id)b.acc='';});Object.keys(S.xfer.done).forEach(k=>{if(k.endsWith('|'+id))delete S.xfer.done[k];});S.confirm=null;return render();}
+ case 'untick':S.confirm='untick';return render();
+ case 'untick-yes':S.bills.forEach(b=>b.done=false);S.xfer.done={};S.confirm=null;render();return toast('All ticks cleared');
+ case 'add-cat-b':case 'add-cat':{const v=normCat($(a==='add-cat'?'new-cat':'new-cat-b').value);if(!v)return;if(CATS[v])return toast(`"${cn(v)}" already exists.`);CATS[v]=defaultCatColor(v);return render();}
+ case 'cat-del-yes':{const c=S.confirm.cat;if(!CATS.UNSORTED)CATS.UNSORTED=defaultCatColor('UNSORTED');S.actuals.forEach(x=>{if(x.c===c)x.c='UNSORTED';});S.favs.forEach(f=>{if(f.c===c)f.c='UNSORTED';});delete CATS[c];S.confirm=null;return render();}
+ case 'paste':{const n=parsePaste($('paste').value);if(!n)return toast('Couldn\'t find any usable rows in that paste.');render();return toast(`Added ${plural(n,'pasted row')}.`);}
+ case 'split-even':S.sheet.d.split={};return openSheet(S.sheet.kind,S.sheet.id,null,S.sheet.d);
+ case 'scen-new':{const s={id:uid(),name:'Scenario '+(S.scenarios.length+1),bills:S.bills.map(b=>({...b,id:uid()})),buckets:S.buckets.map(b=>({...b,id:uid(),split:{...b.split}}))};S.scenarios.push(s);S.scenSel=s.id;return render();}
+ case 'scen-dup':{const s={id:uid(),name:sc.name+' copy',bills:sc.bills.map(b=>({...b,id:uid()})),buckets:sc.buckets.map(b=>({...b,id:uid(),split:{...b.split}}))};S.scenarios.push(s);S.scenSel=s.id;return render();}
+ case 'scen-apply':S.confirm='apply';return render();
+ case 'scen-apply-yes':S.bills=sc.bills.map(b=>({...b,id:uid(),done:false}));S.buckets=sc.buckets.map(b=>({...b,id:uid(),split:{...b.split}}));sc.bills.forEach(b=>{if(!CATS[b.c])CATS[b.c]=defaultCatColor(b.c);});S.confirm=null;render();return toast(`"${sc.name}" is now your live budget.`);
+ case 'scen-del':S.confirm='sdel';return render();
+ case 'scen-del-yes':S.scenarios=S.scenarios.filter(s=>s.id!==sc.id);S.scenSel=S.scenarios.length?S.scenarios[0].id:null;S.confirm=null;return render();
+ case 'sg-add':sc.buckets.push({id:uid(),n:'New goal',target:1000,start:0,m:50,split:{}});return render();
+ case 'copy-code':(navigator.clipboard?navigator.clipboard.writeText(household.invite_code):Promise.reject()).then(()=>toast('Invite code copied')).catch(()=>toast('Copy failed, the code is shown above'));return;
+ case 'new-code':S.confirm='code';return render();
+ case 'new-code-yes':{S.confirm=null;sb.rpc('regenerate_invite_code',{p_household:household.id}).then(({data,error})=>{if(error||!data){render();return toast(householdRpcError(error,'Couldn\'t create a new code. Please try again.'));}household.invite_code=data;household.invite_expires_at=new Date(Date.now()+48*36e5).toISOString();render();toast('New invite code created. The old one no longer works.');});return;}
+ case 'sample':S.confirm='sample';return render();
+ case 'add-person':{const v=$('new-person').value.trim().slice(0,40);if(!v)return;if(v.toLowerCase()==='all')return toast('"All" is already the shared option.');if(!S.people.some(p=>p.n.toLowerCase()===v.toLowerCase()))S.people.push({n:v,c:null});return render();}
+ case 'tpl':case 'export-data':return exportWorkbook(a==='export-data');
+ case 'export-custom':return exportCustomWorkbook(S.exp,($('exp-name')&&$('exp-name').value.trim())||S.expName||defaultExportName());
+ case 'signout':return signOutEverywhere();
+ case 'delete':S.confirm='delete';return render();
+ case 'delete-yes':if($('del-type').value.trim().toUpperCase()!=='DELETE')return toast('Type DELETE to confirm.');return deleteMyAccount(t);
+ }}
+
+/* ---------- category and people rules (same as the live app) ---------- */
+function renameCategory(o,v){v=normCat(v);if(!v||v===o)return render();if(allCats().some(k=>k!==o&&k===v)){toast(`"${cn(v)}" already exists.`);return render();}
+ setCats(Object.keys(CATS).map(k=>[k===o?v:k,CATS[k]]));if(!CATS[v])CATS[v]=defaultCatColor(v);
+ S.bills.forEach(b=>{if(b.c===o)b.c=v});S.actuals.forEach(a=>{if(a.c===o)a.c=v});S.favs.forEach(f=>{if(f.c===o)f.c=v});if(S.qa.c===o)S.qa.c=v;S.scenarios.forEach(s=>s.bills.forEach(b=>{if(b.c===o)b.c=v}));render();}
+function deleteCategory(c){const n=S.bills.filter(b=>b.c===c).length;if(n)return toast(`"${cn(c)}" still has ${plural(n,'bill')}. Move or remove them first.`);
+ if(S.actuals.some(a=>a.c===c)){S.confirm={cat:c};return render();}delete CATS[c];render();}
+function renamePerson(o,v){v=v.trim().slice(0,40);if(!v||v===o)return render();if(v.toLowerCase()==='all'||S.people.some(x=>x.n!==o&&x.n.toLowerCase()===v.toLowerCase())){toast(`"${v}" is already taken.`);return render();}const p=S.people.find(x=>x.n===o);p.n=v;
+ const fix=b=>{if(b.split&&b.split[o]!==undefined){b.split[v]=b.split[o];delete b.split[o];}};S.bills.forEach(b=>{if(b.p===o)b.p=v});S.buckets.forEach(fix);S.scenarios.forEach(s=>{s.bills.forEach(b=>{if(b.p===o)b.p=v});s.buckets.forEach(fix);});
+ if(S.xfer.freq[o]){S.xfer.freq[v]=S.xfer.freq[o];delete S.xfer.freq[o];}Object.keys(S.xfer.done).forEach(k=>{if(k.startsWith(o+'|')){S.xfer.done[v+k.slice(o.length)]=S.xfer.done[k];delete S.xfer.done[k];}});render();}
+function deletePerson(i){const p=S.people.splice(i,1)[0];S.bills.forEach(b=>{if(b.p===p.n)b.p='All'});S.buckets.forEach(b=>{if(b.split)delete b.split[p.n]});render();toast(`${p.n} removed. Their bills now show as All.`);}
+
+/* ---------- events ---------- */
+let hold=null;
+document.addEventListener('pointerdown',e=>{const b=e.target.closest('[data-step]');if(!b)return;e.preventDefault();const k=b.dataset.step,dir=+b.dataset.d,st=+b.dataset.st;bump(k,dir,st);let n=0;hold=setTimeout(function rep(){bump(k,dir,st);n++;hold=setTimeout(rep,n>10?40:90)},420);});
+['pointerup','pointercancel','pointerleave'].forEach(t=>document.addEventListener(t,()=>{clearTimeout(hold);hold=null},true));
+document.addEventListener('click',e=>{
+ const fn=e.target.closest('.fnode');if(fn){S.flow.sel=fn.dataset.node;return render();}
+ const t=e.target.closest('button,tr.row,#scrim');if(!t||t.closest('svg'))return;const ds=t.dataset;
+ if(t.id==='fab')return setMenu(!document.body.classList.contains('menu'));
+ if(t.id==='scrim'){setMenu(false);closeSheet();drawer(false);return;}
+ if(S.sheet&&t.closest('#sheet')){const d=S.sheet.d;
+  if(ds.openfile!==undefined){const f=d.files[+ds.openfile];if(f)openAttachment(f);return;}
+  if(ds.set){d[ds.set]=ds.v;t.parentElement.querySelectorAll('[data-set]').forEach(x=>x.setAttribute('aria-pressed',x===t));if(ds.set==='f'&&$('f-pm'))$('f-pm').textContent=money(d.pay*PPM[d.f],2)+' a month';if(ds.set==='c'&&$('f-newcat'))$('f-newcat').value='';return;}
+  if(ds.day){d.date=ds.day;$('cal').innerHTML=calInner();$('f-datelbl').textContent=fmtDate(d.date);return;}
+  if(ds.cal){const c=S.sheet.cal;c.m+=+ds.cal;if(c.m<0){c.m=11;c.y--;}if(c.m>11){c.m=0;c.y++;}$('cal').innerHTML=calInner();return;}
+  if(ds.dq!==undefined){const x=new Date(today);x.setDate(x.getDate()-(+ds.dq));d.date=ymd(x);S.sheet.cal={y:x.getFullYear(),m:x.getMonth()};$('cal').innerHTML=calInner();$('f-datelbl').textContent=fmtDate(d.date);return;}
+  if(ds.tag){d.tags=d.tags.includes(ds.tag)?d.tags.filter(x=>x!==ds.tag):[...d.tags,ds.tag];t.setAttribute('aria-pressed',d.tags.includes(ds.tag));return;}
+  if(ds.rmfile!==undefined){d.files.splice(+ds.rmfile,1);$('f-atts').innerHTML=filesHTML();return;}
+  if(ds.a==='add-tag'){const v=$('f-newtag').value.trim().replace(/^#/,'').toLowerCase();if(v){if(!d.tags.includes(v))d.tags.push(v);$('f-newtag').value='';$('f-tags').innerHTML=tagChips(d);}return;}
+  if(ds.tog){d[ds.tog]=!d[ds.tog];t.setAttribute('aria-pressed',d[ds.tog]);return;}
+  if(ds.quick){const el=$('f-a');const v=(parseFloat(el.value)||0)+ +ds.quick;el.value=v;d.a=v;return;}
+  if('close' in ds)return closeSheet();
+  if('save' in ds)return saveSheet();
+  if('del' in ds){const {kind,id}=S.sheet,sc=scen();const list={bill:S.bills,sbill:sc&&sc.bills,actual:S.actuals,earner:S.earners,goal:S.buckets}[kind];const i=list.findIndex(x=>x.id===id);if(i>=0){const gone=list.splice(i,1)[0];if(kind==='actual')removeStoredFiles((gone.files||[]).map(f=>f.path));}closeSheet();render();return toast('Deleted');}
+ }
+ if(ds.a==='qa-add')return qaAdd();
+ if('widgeton' in ds){return toggleWidgetFavourites();}
+ if(ds.favdel!==undefined){S.favs.splice(+ds.favdel,1);return render();}
+ if(ds.a==='add-fav'){S.favs.push({id:uid(),item:'New favourite',a:10,c:CATS[S.qa.c]?S.qa.c:(allCats()[0]||'EXPENSES')});render();const ins=document.querySelectorAll('[data-favf=item]');const el=ins[ins.length-1];if(el){el.focus();el.select();}return;}
+ if('editfavs' in ds){go('setup');setTimeout(()=>{const el=$('set-widgets');el&&el.scrollIntoView({block:'start'});},60);return;}
+ if(ds.wq!==undefined)return widgetQuick(ds.wq);
+ if('wscan' in ds){go('spend');if(S.canScan)return scanReceipt();const f=$('qa-scan');f&&f.click();return;}
+ if(ds.wfav!==undefined){if(!S.widgetOn&&isNativeApp()){widgetQuick(S.favs[+ds.wfav].c);return toast('Favourites from widgets are off, so this opens quick add instead.');}const f=S.favs[+ds.wfav];S.actuals.push({id:uid(),c:f.c,item:f.item,a:f.a,date:TODAY,loc:'',tags:[],files:[]});t.classList.add('done');render();return toast(`Logged ${f.item} · ${money(f.a,2)}`);}
+ if(ds.tagf!==undefined){S.tagFilter=ds.tagf;return render();}
+ if(ds.mon!==undefined){if(ds.mon==='0'){S.month='';return render();}const d=parseYmd(curMonth()+'-01');d.setMonth(d.getMonth()+(+ds.mon));const m=ymd(d).slice(0,7);S.month=m>=TODAY.slice(0,7)?'':m;return render();}
+ if(ds.qacat){S.qa.c=ds.qacat;go('spend');setTimeout(()=>$('qa-a').focus(),50);return;}
+ if(ds.a)return act(ds.a,t);
+ if(ds.go)return go(ds.go);
+ if('drawer' in ds||'collapse' in ds){if(innerWidth>=900){S.collapsed=!S.collapsed;LSset('mm-collapsed',S.collapsed?'1':'0');$('shell').classList.toggle('collapsed',S.collapsed);return render();}return drawer('drawer' in ds);}
+ if(ds.crumb&&home)return home.go(+ds.crumb);
+ if(ds.child&&home)return home.tapChild(+ds.child);
+ if(ds.tick){const b=S.bills.find(x=>x.id===ds.tick);b.done=!b.done;return render();}
+ if(ds.edit)return openSheet(ds.edit,ds.id||null,ds.cat);
+ if(ds.mode){S.billMode=ds.mode;LSset('mm-billmode',ds.mode);return render();}
+ if(ds.accdel){const n=S.bills.filter(b=>b.acc===ds.accdel).length;if(n){S.confirm={acc:ds.accdel};return render();}S.accounts=S.accounts.filter(a=>a.id!==ds.accdel);return render();}
+ if(ds.catdel)return deleteCategory(ds.catdel);
+ if(ds.xfreq){S.xfer.freq[ds.xfreq]=ds.v;return render();}
+ if(ds.xdone){S.xfer.done[ds.xdone]=!S.xfer.done[ds.xdone];return render();}
+ if(ds.scen){S.scenSel=ds.scen;S.confirm=null;return render();}
+ if(ds.sgdel){const sc=scen();sc.buckets=sc.buckets.filter(b=>b.id!==ds.sgdel);return render();}
+ if(ds.fdata){S.flow.data=ds.fdata;S.flow.sel='income';return render();}
+ if(ds.fmode){S.flow.mode=ds.fmode;S.flow.sel='income';return render();}
+ if(ds.fcstep){S.fc[ds.fcstep]=Math.max(0,Math.min(20,Math.round((S.fc[ds.fcstep]+ +ds.d*0.5)*10)/10));return render();}
+ if(ds.jump){const el=$('set-'+ds.jump);el&&el.scrollIntoView({behavior:reduce?'auto':'smooth',block:'start'});return;}
+ if(ds.expset){S.exp=S.exp.includes(ds.expset)?S.exp.filter(x=>x!==ds.expset):[...S.exp,ds.expset];return render();}
+ if(ds.preset!==undefined){S.people[+ds.preset].c=null;return render();}
+ if(ds.pdel!==undefined)return deletePerson(+ds.pdel);
+ if(ds.creset!==undefined){const k=Object.keys(CATS)[+ds.creset];CATS[k]=defaultCatColor(k);return render();}
+ if(ds.cdel!==undefined)return deleteCategory(Object.keys(CATS)[+ds.cdel]);
+ if(ds.themeSet){S.theme=ds.themeSet;LSset('mm-theme',S.theme);applyTheme();return render();}
+ if(ds.hand){S.hand=ds.hand;LSset('mm-hand',S.hand);document.body.classList.toggle('lefty',S.hand==='left');return render();}
+ if(ds.idle){const v=Math.min(60,Math.max(5,idleMinutes()+ +ds.idle));LSset(IDLE_KEY,String(v));markActive(true);return render();}
+ if('bio' in ds){return toggleBiometric();}
+});
+document.addEventListener('input',e=>{const t=e.target,d=t.dataset;
+ if(S.sheet&&t.closest('#sheet')){const D=S.sheet.d;
+  if(d.sf)D[d.sf]=t.value;
+  if(d.num){D[d.num]=parseFloat(t.value.replace(/[^0-9.]/g,''))||0;if(d.num==='pay'&&$('f-pm'))$('f-pm').textContent=money(D.pay*PPM[D.f],2)+' a month';}
+  if(d.range==='split'){const a=S.people[0].n,b=S.people[1].n;D.split={[a]:+t.value,[b]:100-t.value};$('sp-0').textContent=t.value+'%';$('sp-1').textContent=(100-t.value)+'%';}
+  if(d.splitp){const sp=bucketSplit(D);sp[d.splitp]=Math.max(0,Math.min(100,parseFloat(t.value)||0));D.split=sp;}
+  return;}
+ if(t.id==='qa-a')S.qa.a=t.value;if(t.id==='qa-item')S.qa.item=t.value;
+ if(t.id==='fc-months'){$('fc-mv').textContent=t.value+' months';}});
+document.addEventListener('change',e=>{const t=e.target,d=t.dataset;
+ if((t.id==='f-files'||t.id==='f-photo')&&S.sheet){[...t.files].forEach(f=>{if(S.sheet.d.files.length>=10)return toast('Up to 10 attachments per transaction.');S.sheet.d.files.push({name:f.name,type:f.type,file:f,url:/^image\//.test(f.type)?URL.createObjectURL(f):''});});t.value='';$('f-atts').innerHTML=filesHTML();return;}
+ if(t.closest('#sheet'))return;
+ if(t.id==='qa-c'){S.qa.c=t.value;return;}
+ if(t.id==='qa-scan'&&t.files[0]){const f=t.files[0];t.value='';readReceipt(f);return;}
+ if(t.id==='qa-file'&&t.files[0]){S.qa.files=[...t.files].slice(0,10).map(f=>({name:f.name,type:f.type,file:f,url:/^image\//.test(f.type)?URL.createObjectURL(f):''}));t.value='';return render();}
+ if(t.id==='fc-months'){S.fc.months=+t.value;return render();}
+ if(d.bf){billField(t);return;}
+ if(d.favf){const f=S.favs[+d.i];if(d.favf==='a'){const v=parseFloat(t.value.replace(/[^0-9.]/g,''));if(v>0)f.a=Math.round(v*100)/100;}else if(d.favf==='item'){if(t.value.trim())f.item=t.value.trim();}else f.c=t.value;return render();}
+ if(d.accname){const a=S.accounts.find(x=>x.id===d.accname);if(t.value.trim())a.n=t.value.trim();return render();}
+ if(d.accdet){S.accounts.find(x=>x.id===d.accdet).d=t.value.trim();return render();}
+ if(d.catren)return renameCategory(d.catren,t.value);
+ if(d.scenname!==undefined){if(t.value.trim())scen().name=t.value.trim();return render();}
+ if(d.sg){const b=scen().buckets.find(x=>x.id===d.sg);if(d.f==='n'){if(t.value.trim())b.n=t.value.trim();}else b[d.f]=Math.max(0,parseFloat(t.value)||0);return render();}
+ if(d.pname!==undefined)return renamePerson(S.people[+d.pname].n,t.value);
+ if(d.pcol!==undefined){S.people[+d.pcol].c=t.value;return render();}
+ if(d.cname!==undefined)return renameCategory(Object.keys(CATS)[+d.cname],t.value);
+ if(d.ccol!==undefined){CATS[Object.keys(CATS)[+d.ccol]]=t.value;return render();}
+ if(t.id==='budget-name'){const v=t.value.trim().slice(0,80)||'Our household';S.budgetName=v;household.name=v;render();sb.rpc('rename_household',{p_name:v}).then(({error})=>toast(error?'Couldn\'t save the new name: '+error.message:'Budget name saved'));return;}
+ if(t.id==='exp-name'){S.expName=t.value.trim()||'Money Manifest export';return;}
+ if(t.id==='f-import'&&t.files[0]){const f=t.files[0];t.value='';return importWorkbook(f);}
+ if(t.id==='f-bank'&&t.files[0]){const f=t.files[0];t.value='';return importBankStatement(f);}
+});
+document.addEventListener('keydown',e=>{if(e.key==='Enter'&&(e.target.id==='qa-a'||e.target.id==='qa-item')){e.preventDefault();qaAdd();return;}if(e.key==='Enter'&&e.target.id==='f-newtag'){e.preventDefault();$('sheet').querySelector('[data-a=add-tag]').click();return;}if(e.key==='Enter'&&e.target.classList&&e.target.classList.contains('ifield')){e.preventDefault();e.target.blur();return;}if(e.key==='Escape'){setMenu(false);closeSheet();drawer(false);closePrivacy();}if(e.key==='Enter'&&e.target.id){const m={'new-acc':'add-acc','new-cat':'add-cat','new-cat-b':'add-cat-b','new-person':'add-person'}[e.target.id];if(m)act(m);}});
+let lastW=innerWidth;addEventListener('resize',()=>{if((innerWidth>=900)!==(lastW>=900))render();lastW=innerWidth;});
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>{if(S.theme==='auto'){applyTheme();render();}});
+applyTheme();document.body.classList.toggle('lefty',S.hand==='left');$('shell').classList.toggle('collapsed',S.collapsed);
+/* ============================= DATA: database rows <-> screen state =============================
+   The screens work on S (bills, earners, buckets, actuals, accounts, people, CATS, scenarios,
+   forecast, transfers, favourites). The database keeps the same tables and shapes as before,
+   so older copies of the app keep working alongside this one:
+     expenses        -> S.bills     {id, n:item, c:category, a:amount, f:'monthly'|'yearly', p:person, acc, done}
+     earners         -> S.earners   {id, n:name, f:'fortnightly'|'monthly', pay: amount per pay}
+     savings_buckets -> S.buckets   {id, n:name, target, start, m:monthly, split}
+     actuals         -> S.actuals   {id, c, item, a, date:'YYYY-MM-DD', loc, tags:[], files:[{name,type,path,size}]}
+     ledger_settings -> people, categories (+colours), accounts, scenarios, forecast, transfers, favourites
+   Category names are stored in capitals, as they always have been, and shown in Title Case. */
+
+const PAYS_PER_MONTH = { FORTNIGHTLY: 2, MONTHLY: 1 };
+const DEFAULT_CATEGORIES = ['BILLS','CAR','EXPENSES','INSURANCES','LOANS','MORTGAGE / RENTAL','SUBSCRIPTIONS','YEARLY BILLS'];
+const CAT_DEFAULTS = {'MORTGAGE / RENTAL':'#A9D6EE','BILLS':'#B9C6F2','CAR':'#F6B48F','INSURANCES':'#D8B8E6','LOANS':'#C8C2CC',
+  'SUBSCRIPTIONS':'#F4C2D7','EXPENSES':'#A8DCC4','YEARLY BILLS':'#E2DC9E','UNSORTED':'#D6CFCF'};
+const CAT_EXTRA = ['#F7A3B6','#F7CAA3','#B5E0D0','#C9B3E3','#F2D49B','#A3C9F7','#E8B4C8','#C6D8A3'];
+function defaultCatColor(name){
+  const k = String(name||'').toUpperCase();
+  if(CAT_DEFAULTS[k]) return CAT_DEFAULTS[k];
+  let h = 0; for(const ch of k) h = (h*31 + ch.charCodeAt(0)) >>> 0;
+  return CAT_EXTRA[h % CAT_EXTRA.length];
+}
+const titleCase = s => String(s||'').toLowerCase().replace(/(^|[^a-z'])([a-z])/g, (m,a,b)=> a + b.toUpperCase());
+const cn = c => titleCase(c);                 // how a category name is shown
+const normCat = c => String(c||'').trim().toUpperCase();
+function escapeHtml(s){
+  return String(s).replace(/[&<>"']/g, m=> ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+}
+const newId = ()=> uuid();
+// Shared settings are written by every member, so anything used in the page's markup is
+// checked here: colours must be real #RRGGBB values and IDs plain letters, digits, - and _.
+const okColor = c => (typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c)) ? c : null;
+const okId = id => (typeof id === 'string' || typeof id === 'number') && /^[A-Za-z0-9_-]{1,64}$/.test(String(id)) ? String(id) : newId();
+const okText = (v, n) => String(v == null ? '' : v).slice(0, n || 200);
+const round2 = v => Math.round((Number(v)||0)*100)/100;
+
+let FC_RAW = {};                // forecast JSON as stored, so keys this version doesn't use are kept
+let INCOME_FREQ_RAW = 'FORTNIGHTLY';
+const serverIds = { expenses:new Set(), earners:new Set(), savings_buckets:new Set(), actuals:new Set() };
+
+function expToBill(r){ return { id:r.id, n:r.item||'', c:normCat(r.category)||'UNSORTED', a:Number(r.amount)||0,
+  f:String(r.frequency||'MONTHLY').toUpperCase()==='YEARLY'?'yearly':'monthly', p:r.person||'All', acc:r.account_id||r.account||'', done:!!(r.actioned) }; }
+function billToExp(b){ return { id:b.id, category:normCat(b.c)||'UNSORTED', item:b.n, person:b.p||'All',
+  frequency:b.f==='yearly'?'YEARLY':'MONTHLY', amount:round2(b.a) }; }
+function bucketFromRow(r){ return { id:r.id, n:r.name||'', target:Number(r.target)||0, start:Number(r.start_balance ?? r.start)||0,
+  m:Number(r.monthly)||0, split:r.split||{} }; }
+function bucketToScen(b){ return { id:b.id, name:b.n, target:round2(b.target), start:round2(b.start), monthly:round2(b.m), split:b.split||{} }; }
+
+function applyServerData(settingsRow, exp, earn, buckets, actualRows){
+  const st = settingsRow || {};
+  const users = Array.isArray(st.users) ? st.users : [];
+  const pcols = st.person_colors || {};
+  S.people = users.filter(n=> typeof n === 'string' && n.trim()).slice(0, 20).map(n=> ({ n: okText(n, 60), c: okColor(pcols[n]) }));
+  const cats = (Array.isArray(st.categories) && st.categories.length) ? st.categories : DEFAULT_CATEGORIES;
+  const ccols = st.category_colors || {};
+  const entries = [];
+  cats.forEach(c=>{ const k = normCat(okText(c, 60)); if(k && !entries.some(e=> e[0]===k)) entries.push([k, okColor(ccols[k]) || okColor(ccols[c]) || defaultCatColor(k)]); });
+  setCats(entries);
+  const accIds = {};
+  S.accounts = (Array.isArray(st.accounts) ? st.accounts : []).slice(0, 50).map(a=>{ const id = okId(a && a.id); if(a && a.id != null) accIds[a.id] = id; return { id, n:okText(a && a.name, 60), d:okText(a && a.details, 120) }; });
+  INCOME_FREQ_RAW = st.income_frequency || 'FORTNIGHTLY';
+  FC_RAW = Object.assign({ months:18, incomeGrowth:0, expenseInflation:2 }, st.forecast || {});
+  S.fc = { months: Math.max(3, Math.min(60, Number(FC_RAW.months)||18)), inc: Number(FC_RAW.incomeGrowth)||0, inf: Number(FC_RAW.expenseInflation)||0 };
+  const tf = FC_RAW.transferFreq || {}, freq = {};
+  Object.keys(tf).forEach(p=>{ const v = String(tf[p]).toUpperCase(); if(v==='FORTNIGHTLY'||v==='MONTHLY') freq[p] = v.toLowerCase(); });
+  const done = {}; const td = FC_RAW.transferDone || {};
+  Object.keys(td).slice(0, 200).forEach(k=>{ if(td[k] === true) done[okText(k, 140)] = true; });
+  S.xfer = { freq, done };
+  S.favs = (Array.isArray(st.favourites) ? st.favourites : []).slice(0, 6).map(f=> ({ id:okId(f && f.id), item:okText(f && f.item, 80), a:round2(f && f.amount), c:normCat(okText(f && f.category, 60))||'EXPENSES' }));
+
+  S.bills = (exp||[]).map(expToBill).map(b=> Object.assign(b, { acc: b.acc ? (accIds[b.acc] || '') : '' }));
+  // Earners store a monthly figure. Older data has no pay frequency on each earner:
+  // those were saved with one household frequency, some converting fortnightly as x26/12.
+  const legacyFactor = (FC_RAW.payMethod === 'TWO_PAYS') ? 2 : 26/12;
+  let migrated = false;
+  S.earners = (earn||[]).map(r=>{
+    let f = String(r.pay_frequency||'').toUpperCase(), monthly = Number(r.monthly)||0;
+    if(!PAYS_PER_MONTH[f]){
+      f = String(INCOME_FREQ_RAW).toUpperCase()==='MONTHLY' ? 'MONTHLY' : 'FORTNIGHTLY';
+      if(f==='FORTNIGHTLY') monthly = monthly / legacyFactor * 2;
+      migrated = true;
+    }
+    return { id:r.id, n:r.name||'', f:f.toLowerCase(), pay: round2(monthly / PAYS_PER_MONTH[f]) };
+  });
+  if(FC_RAW.payMethod !== 'TWO_PAYS'){ FC_RAW.payMethod = 'TWO_PAYS'; migrated = true; }
+  S.buckets = (buckets||[]).map(bucketFromRow);
+  S.actuals = (actualRows||[]).map(r=> ({ id:r.id, c:normCat(r.category)||'UNSORTED', item:r.item||'', a:Number(r.amount)||0,
+    date: r.spent_on || (r.updated_at ? ymd(new Date(r.updated_at)) : TODAY), loc:r.location||'',
+    tags: Array.isArray(r.tags) ? r.tags.map(String) : [], files: Array.isArray(r.attachments) ? r.attachments.filter(f=> f && f.path) : [] }));
+  S.scenarios = (Array.isArray(st.scenarios) ? st.scenarios : []).slice(0, 30).map(s=> ({ id:okId(s && s.id), name:okText(s && s.name, 80)||'Scenario',
+    bills:(Array.isArray(s && s.expenses) ? s.expenses : []).map(e=> Object.assign(expToBill(e), { id:okId(e && e.id), acc:'' })),
+    buckets:(Array.isArray(s && s.savings) ? s.savings : []).map(b=> Object.assign(bucketFromRow(b), { id:okId(b && b.id) })) }));
+  if(!S.scenarios.some(s=> s.id===S.scenSel)) S.scenSel = S.scenarios.length ? S.scenarios[0].id : null;
+  // Categories used by entries but missing from the list are added, so they get a colour.
+  [...S.bills, ...S.actuals].forEach(x=>{ if(x.c && !CATS[x.c]) CATS[x.c] = defaultCatColor(x.c); });
+
+  serverIds.expenses = new Set(S.bills.map(b=> b.id));
+  serverIds.earners = new Set(S.earners.map(e=> e.id));
+  serverIds.savings_buckets = new Set(S.buckets.map(b=> b.id));
+  serverIds.actuals = new Set(S.actuals.map(a=> a.id));
+  return { migrated };
+}
+
+function settingsRow(){
+  const pc = {}; S.people.forEach(p=>{ if(p.c) pc[p.n] = p.c; });
+  const cc = {}; Object.keys(CATS).forEach(k=>{ if(CATS[k] && CATS[k].toLowerCase() !== defaultCatColor(k).toLowerCase()) cc[k] = CATS[k]; });
+  const tf = {}; Object.keys(S.xfer.freq).forEach(p=> tf[p] = String(S.xfer.freq[p]).toUpperCase());
+  let tz = null; try{ tz = Intl.DateTimeFormat().resolvedOptions().timeZone || null; }catch(e){}
+  return {
+    household_id: household.id,
+    users: S.people.map(p=> p.n),
+    categories: Object.keys(CATS),
+    category_colors: cc,
+    person_colors: pc,
+    accounts: S.accounts.map(a=> ({ id:a.id, name:a.n, details:a.d||'' })),
+    scenarios: S.scenarios.map(s=> ({ id:s.id, name:s.name, expenses:s.bills.map(billToExp), savings:s.buckets.map(bucketToScen) })),
+    income_frequency: INCOME_FREQ_RAW,
+    forecast: Object.assign({}, FC_RAW, { months:S.fc.months, incomeGrowth:S.fc.inc, expenseInflation:S.fc.inf,
+      transferFreq: tf, transferDone: S.xfer.done, payMethod:'TWO_PAYS' }),
+    favourites: S.favs.map(f=> ({ id:f.id, item:f.item, amount:round2(f.a), category:f.c })),
+    time_zone: tz
+  };
+}
+const savedFiles = a => (a.files||[]).filter(f=> f && f.path).map(f=> ({ name:String(f.name||'file').slice(0,120), type:f.type||'', path:f.path, size:f.size||0 }));
+function rowsFor(){
+  const hid = household.id;
+  return {
+    expenses: S.bills.map(b=> Object.assign(billToExp(b), { household_id:hid, account_id:b.acc||null, actioned:!!b.done })),
+    earners: S.earners.map(e=> ({ id:e.id, household_id:hid, name:e.n, monthly:round2(e.pay*(e.f==='fortnightly'?2:1)), pay_frequency:e.f.toUpperCase() })),
+    savings_buckets: S.buckets.map(b=> ({ id:b.id, household_id:hid, name:b.n, target:round2(b.target), start_balance:round2(b.start), monthly:round2(b.m), split:b.split||{} })),
+    actuals: S.actuals.map(a=> ({ id:a.id, household_id:hid, category:normCat(a.c)||'UNSORTED', item:a.item||'', amount:round2(a.a),
+      spent_on:a.date||TODAY, location:String(a.loc||'').slice(0,120), tags:(a.tags||[]).slice(0,20), attachments:savedFiles(a).slice(0,10) }))
+  };
+}
+// Everything that's saved, as one string: a change here means there's something to save.
+function ledgerSnapshot(){
+  return JSON.stringify([S.bills, S.earners, S.buckets, S.actuals.map(a=> [a.id,a.c,a.item,a.a,a.date,a.loc,a.tags,savedFiles(a)]),
+    S.accounts, S.people, CATS, S.scenarios, S.fc, S.xfer, S.favs]);
+}
 
 async function findHousehold(){
   const { data, error } = await sb
@@ -265,48 +1280,14 @@ async function loadLedgerFromServer(){
   const tables = ['ledger_settings','expenses','earners','savings_buckets','actuals'];
   const failed = results.map((r,i)=> r.error ? tables[i] : null).filter(Boolean);
   if(failed.length){
-    // Don't let a failed read silently wipe the in-memory ledger with empty defaults —
-    // surface it and leave whatever was already loaded (or the login screen) in place.
+    // Don't let a failed read wipe what's on screen with empty defaults.
     throw new Error(`Could not load ${failed.join(', ')} (${results.find(r=>r.error).error.message})`);
   }
-  const [{ data: settingsRow }, { data: exp }, { data: earn }, { data: buckets }, { data: actualRows }] = results;
-
-  state.users = (settingsRow && settingsRow.users) || [];
-  state.categories = (settingsRow && settingsRow.categories && settingsRow.categories.length) ? settingsRow.categories : JSON.parse(JSON.stringify(DEFAULT_CATEGORIES));
-  state.categoryColors = (settingsRow && settingsRow.category_colors) || {};
-  state.personColors = (settingsRow && settingsRow.person_colors) || {};
-  state.scenarios = (settingsRow && settingsRow.scenarios) || [];
-  state.accounts = (settingsRow && settingsRow.accounts) || [];
-  state.budgetName = household.name || '';
-  state.income.frequency = (settingsRow && settingsRow.income_frequency) || 'FORTNIGHTLY';
-  state.forecast = (settingsRow && settingsRow.forecast) || { months: 18, incomeGrowth: 0, expenseInflation: 2 };
-
-  state.expenses = (exp||[]).map(r=> ({ id:r.id, category:r.category, item:r.item, person:r.person, frequency:r.frequency, amount:Number(r.amount), account:r.account_id||'', actioned:!!r.actioned }));
-  state.income.earners = (earn||[]).map(r=> ({ id:r.id, name:r.name, monthly:Number(r.monthly), frequency:r.pay_frequency||null }));
-  state.savings.buckets = (buckets||[]).map(r=> ({ id:r.id, name:r.name, target:Number(r.target), start:Number(r.start_balance), monthly:Number(r.monthly), split:r.split||{} }));
-  state.actuals = (actualRows||[]).map(r=> ({ id:r.id, category:r.category, item:r.item, amount:Number(r.amount) }));
-
-  // Data saved before the pay-method setting existed (or by an older copy of the app
-  // still open on another device) was converted with x26/12. Mark it as such, then
-  // convert to the default x2 so each person's fortnightly amount is unchanged.
-  // Earlier versions had one pay frequency for the whole household, and some of them
-  // converted fortnightly pay to monthly as x26/12 rather than x2. Any earner without
-  // their own frequency is from that era: give them the old household frequency and,
-  // where needed, re-convert so their amount per pay is unchanged. Earners that already
-  // have a frequency were saved by this version and are left alone.
-  const legacyFactor = (state.forecast.payMethod === 'TWO_PAYS') ? 2 : 26/12;
-  let migrated = false;
-  state.income.earners.forEach(p=>{
-    if(PAYS_PER_MONTH[p.frequency]) return;
-    p.frequency = state.income.frequency === 'MONTHLY' ? 'MONTHLY' : 'FORTNIGHTLY';
-    if(p.frequency === 'FORTNIGHTLY') p.monthly = (Number(p.monthly)||0) / legacyFactor * 2;
-    migrated = true;
-  });
-  if(state.forecast.payMethod !== 'TWO_PAYS'){
-    state.forecast = Object.assign({}, state.forecast, { payMethod:'TWO_PAYS' });
-    migrated = true;
-  }
-  return { migrated };
+  const [{ data: st }, { data: exp }, { data: earn }, { data: buckets }, { data: acts }] = results;
+  S.budgetName = household.name || 'Our household';
+  const r = applyServerData(st, exp, earn, buckets, acts);
+  lastSavedSig = ledgerSnapshot();
+  return r;
 }
 
 let realtimeChannel = null;
@@ -316,3455 +1297,799 @@ function subscribeRealtime(){
   const onChange = ()=>{
     clearTimeout(debounce);
     debounce = setTimeout(async ()=>{
-      if(hasPendingLocalChanges()){
-        // An edit here is still mid-debounce or mid-save — reloading now would
-        // overwrite it with the server's (older) state. Try again shortly instead
-        // of dropping this update entirely.
-        onChange();
-        return;
-      }
-      if(isEditingField()){
-        // You're typing in a field: a redraw now would kick you out of it and could
-        // replace what you've typed. Check again shortly.
-        onChange();
-        return;
-      }
+      // A change of ours is still saving, or you're typing: check again shortly rather
+      // than overwrite it or kick you out of the field.
+      if(hasPendingLocalChanges() || isEditingField()){ onChange(); return; }
       const before = ledgerSnapshot();
-      const { migrated } = await loadLedgerFromServer();
-      if(migrated) saveState();
-      // Supabase sends every save back to all devices, including the one that made it.
-      // When nothing actually changed, skip the redraw entirely.
+      try{
+        const { migrated } = await loadLedgerFromServer();
+        if(migrated) saveState();
+      }catch(e){ console.error(e); return; }
       if(ledgerSnapshot() !== before) render();
+      syncWidgets();
     }, 500);
   };
-  realtimeChannel = sb.channel('household-'+household.id)
-    .on('postgres_changes', { event:'*', schema:'public', table:'expenses', filter:`household_id=eq.${household.id}` }, onChange)
-    .on('postgres_changes', { event:'*', schema:'public', table:'earners', filter:`household_id=eq.${household.id}` }, onChange)
-    .on('postgres_changes', { event:'*', schema:'public', table:'savings_buckets', filter:`household_id=eq.${household.id}` }, onChange)
-    .on('postgres_changes', { event:'*', schema:'public', table:'actuals', filter:`household_id=eq.${household.id}` }, onChange)
-    .on('postgres_changes', { event:'*', schema:'public', table:'ledger_settings', filter:`household_id=eq.${household.id}` }, onChange)
-    .subscribe((status, err)=>{
-      const note = document.getElementById('saveNote');
-      if(status === 'CHANNEL_ERROR' || status === 'TIMED_OUT'){
-        console.error('Realtime subscription problem:', status, err);
-        // Live sync with your partner's device has stopped — saving your own
-        // changes still works, you just won't see theirs appear automatically
-        // until this reconnects or the page is reloaded.
-        if(note) note.textContent = 'Live sync interrupted — reload to reconnect';
-      } else if(status === 'CLOSED'){
-        console.warn('Realtime channel closed');
-      }
-    });
-}
-
-async function syncDeleteRow(table, id){
-  try{
-    const { error } = await sb.from(table).delete().eq('id', id);
-    if(error){
-      console.error('delete failed', table, id, error);
-      const note = document.getElementById('saveNote');
-      if(note) note.textContent = 'Sync failed — check connection';
+  let ch = sb.channel('household-'+household.id);
+  ['expenses','earners','savings_buckets','actuals','ledger_settings'].forEach(table=>{
+    ch = ch.on('postgres_changes', { event:'*', schema:'public', table, filter:`household_id=eq.${household.id}` }, onChange);
+  });
+  realtimeChannel = ch.subscribe((status, err)=>{
+    if(status === 'CHANNEL_ERROR' || status === 'TIMED_OUT'){
+      console.error('Realtime subscription problem:', status, err);
+      setSyncNote('Live sync interrupted. Reload to reconnect', true);
     }
-  }catch(e){
-    console.error('delete failed', table, id, e);
-    const note = document.getElementById('saveNote');
-    if(note) note.textContent = 'Sync failed — check connection';
-  }
+  });
 }
 
-let saveTimer = null;
-let syncInFlight = false;
+let saveTimer = null, syncInFlight = false, lastSavedSig = '', SYNC_NOTE = { text:'Synced', err:false };
+function setSyncNote(text, err){
+  SYNC_NOTE = { text, err:!!err };
+  const n = document.getElementById('saveNote');
+  if(n){ n.textContent = text; n.classList.toggle('err', !!err); }
+}
 function isEditingField(){
   const el = document.activeElement;
-  return !!(el && el.closest && el.closest('#appRoot') && /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName));
+  return !!(el && el.closest && el.closest('#appRoot') && /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName) && !el.readOnly);
 }
-function ledgerSnapshot(){
-  return JSON.stringify([state.expenses, state.income, state.savings, state.users, state.categories,
-    state.categoryColors, state.personColors, state.actuals, state.scenarios, state.forecast, state.accounts]);
+function hasPendingLocalChanges(){ return saveTimer !== null || syncInFlight || uploadsInFlight > 0; }
+
+// Called after every redraw: saves only when something actually changed.
+function saveIfChanged(){
+  if(!ledgerLoaded || !household) return;
+  const sig = ledgerSnapshot();
+  if(sig === lastSavedSig) return;
+  lastSavedSig = sig;
+  saveState();
 }
-function hasPendingLocalChanges(){ return saveTimer !== null || syncInFlight; }
 
 function saveState(){
-  const note = document.getElementById('saveNote');
-  if(note) note.textContent = 'Syncing…';
+  setSyncNote('Syncing…');
   clearTimeout(saveTimer);
   saveTimer = setTimeout(async ()=>{
     saveTimer = null;
     syncInFlight = true;
     try{
-      const expRows = state.expenses.map(e=> ({ id:e.id, household_id:household.id, category:e.category, item:e.item, person:e.person, frequency:e.frequency, amount:e.amount, account_id:e.account||null, actioned:!!e.actioned }));
-      const earnRows = state.income.earners.map(p=> ({ id:p.id, household_id:household.id, name:p.name, monthly:p.monthly, pay_frequency:earnerFreq(p) }));
-      const bucketRows = state.savings.buckets.map(b=> ({ id:b.id, household_id:household.id, name:b.name, target:b.target, start_balance:b.start||0, monthly:b.monthly, split:b.split||{} }));
-      const actualRows = state.actuals.map(a=> ({ id:a.id, household_id:household.id, category:a.category, item:a.item, amount:a.amount }));
-
-      const calls = [
-        sb.from('ledger_settings').upsert({
-          household_id: household.id,
-          users: state.users,
-          categories: state.categories,
-          category_colors: state.categoryColors,
-          person_colors: state.personColors,
-          scenarios: state.scenarios,
-          accounts: state.accounts,
-          income_frequency: state.income.frequency,
-          forecast: state.forecast
-        })
-      ];
-      if(expRows.length) calls.push(sb.from('expenses').upsert(expRows));
-      if(earnRows.length) calls.push(sb.from('earners').upsert(earnRows));
-      if(bucketRows.length) calls.push(sb.from('savings_buckets').upsert(bucketRows));
-      if(actualRows.length) calls.push(sb.from('actuals').upsert(actualRows));
-
+      const rows = rowsFor();
+      const calls = [ sb.from('ledger_settings').upsert(settingsRow()) ];
+      Object.keys(rows).forEach(t=>{ if(rows[t].length) calls.push(sb.from(t).upsert(rows[t])); });
+      // Rows removed here since the last save or load are deleted from the database too.
+      const gone = {};
+      Object.keys(rows).forEach(t=>{
+        const now = new Set(rows[t].map(r=> r.id));
+        gone[t] = [...serverIds[t]].filter(id=> !now.has(id));
+        if(gone[t].length) calls.push(sb.from(t).delete().in('id', gone[t]));
+      });
       const results = await Promise.all(calls);
       const failed = results.find(r=> r && r.error);
       if(failed){
         console.error('sync failed', failed.error);
-        // A missing column means the app was updated before the database was. Say so
-        // plainly — otherwise it looks like a connection problem and nothing saves.
         const msg = (failed.error && failed.error.message) || '';
-        if(note) note.textContent = /column|schema cache/i.test(msg)
-          ? 'Database needs updating — run the latest schema.sql block'
-          : 'Sync failed — check connection';
-      } else if(note){
-        note.textContent = 'Synced';
+        setSyncNote(/column|schema cache|relation/i.test(msg) ? 'Database needs updating: run redesign.sql' : 'Sync failed. Check your connection', true);
+        lastSavedSig = '';            // try again on the next change
+      } else {
+        Object.keys(rows).forEach(t=>{ serverIds[t] = new Set(rows[t].map(r=> r.id)); });
+        setSyncNote('Synced');
+        syncWidgets();
       }
     }catch(e){
       console.error(e);
-      if(note) note.textContent = 'Sync failed — check connection';
-    } finally {
+      setSyncNote('Sync failed. Check your connection', true);
+      lastSavedSig = '';
+    }finally{
       syncInFlight = false;
     }
   }, 350);
 }
 
-
-
-/* ============================= DATA ============================= */
-
-const DEFAULT_EXPENSES = [
- ["BILLS","ELECTRICITY","All","MONTHLY",150],
- ["BILLS","HOT WATER / GAS","All","MONTHLY",110],
- ["BILLS","WATER","All","MONTHLY",110],
- ["BILLS","INTERNET","All","MONTHLY",110],
- ["CAR","INSURANCE","All","MONTHLY",0],
- ["CAR","FUEL","All","MONTHLY",200],
- ["CAR","TIRES","All","YEARLY",0],
- ["CAR","REGISTRATION","All","YEARLY",0],
- ["CAR","SERVICE","All","YEARLY",0],
- ["EXPENSES","CARPARKING","All","MONTHLY",150],
- ["EXPENSES","MYKI","All","MONTHLY",180],
- ["EXPENSES","LUNA FOOD","All","MONTHLY",160],
- ["EXPENSES","GROCERIES","All","MONTHLY",750],
- ["EXPENSES","LUNA HEALTH","All","YEARLY",400],
- ["INSURANCES","APPLE CARE - PT","PT","MONTHLY",20.5],
- ["INSURANCES","LUNA","All","MONTHLY",274.57],
- ["INSURANCES","HEALTH - OCM","OCM","MONTHLY",270],
- ["INSURANCES","HEALTH - PT","PT","MONTHLY",280],
- ["LOANS","CAR LOAN","All","MONTHLY",1566.74],
- ["LOANS","APPLE","All","MONTHLY",0],
- ["LOANS","CITIBANK","All","MONTHLY",0],
- ["MORTGAGE / RENTAL","MORTGAGE","All","MONTHLY",2888],
- ["SUBSCRIPTIONS","GYM: OSCAR","OCM","MONTHLY",60],
- ["SUBSCRIPTIONS","MEDICINE: OCM","OCM","MONTHLY",90],
- ["SUBSCRIPTIONS","YOGA APP","PT","MONTHLY",23],
- ["SUBSCRIPTIONS","NETFLIX","All","MONTHLY",26],
- ["SUBSCRIPTIONS","PARAMOUNT","All","MONTHLY",11],
- ["SUBSCRIPTIONS","APPLE ONE","All","MONTHLY",50],
- ["SUBSCRIPTIONS","ICLOUD","All","MONTHLY",15],
- ["SUBSCRIPTIONS","CREATIVE CLOUD","All","MONTHLY",141],
- ["SUBSCRIPTIONS","GROUND NEWS","All","MONTHLY",6],
- ["SUBSCRIPTIONS","HBO MAX","All","MONTHLY",22],
- ["SUBSCRIPTIONS","PHONE BILL - OCM","OCM","MONTHLY",75],
- ["SUBSCRIPTIONS","PHONE BILL - PT","PT","MONTHLY",62],
- ["YEARLY BILLS","BODY CORP","All","YEARLY",7500],
- ["YEARLY BILLS","COUNCIL FEES","All","YEARLY",2000],
- ["YEARLY BILLS","LUNA VACCINATION","All","YEARLY",150],
- ["YEARLY BILLS","COUNCIL FEES - LUNA","All","YEARLY",80],
- ["YEARLY BILLS","LUNA MEDICINE","All","YEARLY",164],
- ["YEARLY BILLS","ARCHITECTS REGO - OCM","OCM","YEARLY",550],
- ["YEARLY BILLS","ARCHITECTS REGO - PT","PT","YEARLY",550]
-].map((r,i)=>({ id:'e'+i, category:r[0], item:r[1], person:r[2], frequency:r[3], amount:r[4] }));
-
-const DEFAULT_USERS = ['OCM','PT'];
-const DEFAULT_CATEGORIES = ['BILLS','CAR','EXPENSES','INSURANCES','LOANS','MORTGAGE / RENTAL','SUBSCRIPTIONS','YEARLY BILLS'];
-
-const DEFAULT_INCOME = {
-  frequency: 'FORTNIGHTLY',
-  earners: [
-    { id:'p1', name:'OCM', monthly: 4200 },
-    { id:'p2', name:'PT', monthly: 3800 }
-  ]
-};
-
-const DEFAULT_SAVINGS = {
-  buckets: [
-    { id:'s1', name:'Emergency fund', target:10000, start:0, monthly:300 },
-    { id:'s2', name:'Holiday', target:4000, start:0, monthly:150 },
-    { id:'s3', name:'Home & Luna', target:2000, start:0, monthly:100 }
-  ]
-};
-
-const CATEGORY_COLORS = {
-  'BILLS':'var(--cat-bills)','CAR':'var(--cat-car)','EXPENSES':'var(--cat-expenses)',
-  'INSURANCES':'var(--cat-insurances)','LOANS':'var(--cat-loans)','MORTGAGE / RENTAL':'var(--cat-mortgage)',
-  'SUBSCRIPTIONS':'var(--cat-subscriptions)','YEARLY BILLS':'var(--cat-yearly)'
-};
-const EXTRA_PALETTE = ['var(--cat-extra1)','var(--cat-extra2)','var(--cat-extra3)','#5C6BC0','#8D6E63','#3E8E7E'];
-let extraIdx = 0;
-function colorFor(cat){
-  cat = (cat||'UNSORTED').toUpperCase();
-  if(state.categoryColors && state.categoryColors[cat]) return state.categoryColors[cat];
-  if(!CATEGORY_COLORS[cat]){
-    CATEGORY_COLORS[cat] = EXTRA_PALETTE[extraIdx % EXTRA_PALETTE.length];
-    extraIdx++;
+/* ---------- Attachments: a private Supabase Storage bucket, one folder per household ---------- */
+let uploadsInFlight = 0;
+const THUMBS = {};               // path -> object URL of the downloaded file
+const MAX_UPLOAD = 10 * 1024 * 1024;
+function safeFileName(n){ return String(n||'file').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(-60) || 'file'; }
+async function prepareUpload(file){
+  // Photos are resized to at most 2000px and saved as JPEG; PDFs go up as they are.
+  if(/^image\//.test(file.type) && !/heic|heif/i.test(file.type)){
+    try{
+      const img = await createImageBitmap(file);
+      const k = Math.min(1, 2000/Math.max(img.width, img.height));
+      const cv = document.createElement('canvas'); cv.width = Math.round(img.width*k); cv.height = Math.round(img.height*k);
+      cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+      const blob = await new Promise(r=> cv.toBlob(r, 'image/jpeg', .85));
+      if(blob) return { blob, type:'image/jpeg', name: String(file.name||'photo').replace(/\.[^.]+$/, '') + '.jpg' };
+    }catch(e){ /* fall through and upload the original */ }
   }
-  return CATEGORY_COLORS[cat];
+  return { blob:file, type:file.type || 'application/octet-stream', name:file.name || 'file' };
 }
-function resolveVar(v){
-  if(v.indexOf('var(')===0){
-    const name = v.slice(4,-1).trim();
-    return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+// Uploads any files on this entry that haven't been uploaded yet, then saves.
+async function uploadPendingFiles(entry){
+  const pending = (entry.files||[]).filter(f=> f && f.file && !f.path);
+  if(!pending.length) return;
+  uploadsInFlight++;
+  setSyncNote('Uploading…');
+  let failed = 0;
+  for(const f of pending){
+    try{
+      const p = await prepareUpload(f.file);
+      if(p.blob.size > MAX_UPLOAD){ failed++; f.error = 'Over 10 MB'; continue; }
+      const path = `${household.id}/${entry.id}/${uuid().slice(0,8)}-${safeFileName(p.name)}`;
+      const { error } = await sb.storage.from('attachments').upload(path, p.blob, { contentType:p.type, upsert:false });
+      if(error) throw error;
+      f.path = path; f.type = p.type; f.name = p.name; f.size = p.blob.size;
+      THUMBS[path] = f.url || URL.createObjectURL(p.blob);
+      delete f.file;
+    }catch(e){
+      console.error('Upload failed', e);
+      failed++; f.error = 'Not uploaded';
+    }
   }
-  return v;
-}
-function rgbToHex(v){
-  if(v.startsWith('#')) return v;
-  const m = v.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
-  if(!m) return '#888888';
-  return '#' + [m[1],m[2],m[3]].map(n=> (+n).toString(16).padStart(2,'0')).join('');
-}
-
-/* ============================= STATE ============================= */
-
-let state = {
-  expenses: JSON.parse(JSON.stringify(DEFAULT_EXPENSES)),
-  income: JSON.parse(JSON.stringify(DEFAULT_INCOME)),
-  savings: JSON.parse(JSON.stringify(DEFAULT_SAVINGS)),
-  users: JSON.parse(JSON.stringify(DEFAULT_USERS)),
-  categories: JSON.parse(JSON.stringify(DEFAULT_CATEGORIES)),
-  categoryColors: {},
-  personColors: {},
-  actuals: [],
-  scenarios: [],
-  budgetName: '',
-  accounts: [],   // bank accounts expenses can be nominated to: [{ id, name, details }]
-  forecast: { months: 18, incomeGrowth: 0, expenseInflation: 2 }
-};
-
-function allCategories(){
-  const derived = Array.from(new Set(state.expenses.map(e=> (e.category||'UNSORTED').toUpperCase())));
-  const known = Array.from(new Set([...(state.categories||[]), ...derived]));
-  return known;
-}
-
-let currentView = 'home';   // the Home screen opens first after signing in
-// IDs must be real UUIDs (the database columns require it), so there's no meaningful
-// prefix to apply here — this just wraps uuid() for a consistent call style everywhere.
-const newId = ()=> uuid();
-
-/* ============================= CALCULATIONS ============================= */
-
-function monthlyOf(exp){ return exp.frequency === 'YEARLY' ? (Number(exp.amount)||0)/12 : (Number(exp.amount)||0); }
-function totalMonthlyExpenses(){ return state.expenses.reduce((s,e)=> s + monthlyOf(e), 0); }
-function totalMonthlyIncome(){ return state.income.earners.reduce((s,p)=> s + (Number(p.monthly)||0), 0); }
-function totalMonthlySavings(){ return state.savings.buckets.reduce((s,b)=> s + (Number(b.monthly)||0), 0); }
-function leftover(){ return totalMonthlyIncome() - totalMonthlyExpenses() - totalMonthlySavings(); }
-
-function categoryTotals(){
-  const map = {};
-  state.expenses.forEach(e=>{
-    const cat = (e.category||'UNSORTED').toUpperCase();
-    map[cat] = (map[cat]||0) + monthlyOf(e);
-  });
-  return map;
-}
-
-function fmt(n, decimals){
-  const neg = n < 0;
-  n = Math.abs(n);
-  const s = n.toLocaleString('en-AU', { minimumFractionDigits: decimals||0, maximumFractionDigits: decimals||0 });
-  return (neg?'-':'') + '$' + s;
-}
-function pct(n){ return (n*100).toFixed(1)+'%'; }
-
-/* ============================= RENDER: SHELL ============================= */
-
-function renderStrip(){
-  const inc = totalMonthlyIncome(), exp = totalMonthlyExpenses(), sav = totalMonthlySavings(), left = leftover();
-  document.getElementById('statIncome').textContent = fmt(inc);
-  document.getElementById('statExpenses').textContent = fmt(exp);
-  document.getElementById('statSavings').textContent = fmt(sav);
-  const leftEl = document.getElementById('statLeftover');
-  leftEl.textContent = fmt(left);
-  const wrap = document.getElementById('statLeftoverWrap');
-  wrap.className = 'stat ' + (left < 0 ? 'warn' : 'good');
-}
-
-function setView(v){
-  currentView = v;
-  document.querySelectorAll('.tab').forEach(t=> t.classList.toggle('active', t.dataset.view===v));
+  // Files that couldn't be uploaded are dropped rather than left half-saved.
+  entry.files = (entry.files||[]).filter(f=> f.path || !f.error);
+  uploadsInFlight--;
+  if(failed) toast(`${plural(failed,'attachment')} couldn't be uploaded. Check your connection (files must be under 10 MB).`);
   render();
-  // Start each section at the top, and keep the chosen tab visible in the phone menu bar.
-  window.scrollTo(0, 0);
-  const active = document.querySelector(`.tab[data-view="${v}"]`);
-  if(active && active.scrollIntoView) active.scrollIntoView({ block:'nearest', inline:'nearest' });
 }
-
-// ---- Redraw scheduling ----
-// Every edit redraws the screen, which replaces every input with a fresh copy. Done
-// naively, that throws away whichever field you're in: a field's "change" fires as you
-// leave it, so the redraw used to land mid-click or mid-Tab and destroy the field you
-// were moving into (and could swallow a button click). So: wait until a pointer press
-// has finished, run change-triggered redraws after focus has moved, and put the
-// cursor back where it was afterwards.
-let pointerIsDown = false, renderPending = false, renderQueued = false;
-window.addEventListener('pointerdown', ()=>{ pointerIsDown = true; }, true);
-function releasePointer(){
-  if(!pointerIsDown) return;
-  pointerIsDown = false;
-  // Let the click (fired after pointerup) run first, then redraw if still needed.
-  setTimeout(()=>{ if(renderPending) render(); }, 0);
+function removeStoredFiles(paths){
+  paths = (paths||[]).filter(Boolean);
+  if(!paths.length) return;
+  sb.storage.from('attachments').remove(paths).then(({ error })=>{ if(error) console.warn('Could not remove attachments', error); });
+  paths.forEach(p=>{ if(THUMBS[p]){ URL.revokeObjectURL(THUMBS[p]); delete THUMBS[p]; } });
 }
-window.addEventListener('pointerup', releasePointer, true);
-window.addEventListener('pointercancel', releasePointer, true);
-
-function render(){
-  if(isLocked()) return;   // locked: keep budget data off the screen until Face ID passes
-  if(pointerIsDown){
-    renderPending = true;
-    // Safety net in case a pointerup never arrives (e.g. released outside the window).
-    setTimeout(()=>{ if(renderPending){ pointerIsDown = false; render(); } }, 800);
-    return;
-  }
-  if(window.event && window.event.type === 'change'){
-    if(!renderQueued){
-      renderQueued = true;
-      setTimeout(()=>{ renderQueued = false; render(); }, 0);
-    }
-    return;
-  }
-  renderPending = false;
-  const focus = captureFocus();
-  doRender();
-  restoreFocus(focus);
+async function fileBlob(f){
+  if(f.file) return f.file;
+  const { data, error } = await sb.storage.from('attachments').download(f.path);
+  if(error) throw error;
+  return data;
 }
-
-function focusKey(el){
-  if(!el || el===document.body || !el.closest || !el.closest('#appRoot')) return null;
-  if(!/^(INPUT|SELECT|TEXTAREA|BUTTON)$/.test(el.tagName)) return null;
-  if(el.id) return '#' + CSS.escape(el.id);
-  const attrs = [...el.attributes].filter(a=> a.name.startsWith('data-'));
-  if(!attrs.length) return null;
-  return el.tagName.toLowerCase() + attrs.map(a=> `[${a.name}="${CSS.escape(a.value)}"]`).join('');
-}
-function captureFocus(){
-  const el = document.activeElement, key = focusKey(el);
-  if(!key) return null;
-  let start = null, end = null;
-  try{ start = el.selectionStart; end = el.selectionEnd; }catch(e){ /* number inputs have no selection API */ }
-  return { key, start, end };
-}
-function restoreFocus(f){
-  if(!f) return;
-  let el = null;
-  try{ el = document.querySelector(f.key); }catch(e){ return; }
-  if(!el) return;
-  el.focus({ preventScroll:true });
-  try{ if(f.start!=null) el.setSelectionRange(f.start, f.end); }catch(e){ /* not supported for this input type */ }
-}
-
-function doRender(){
-  renderStrip();
-  const root = document.getElementById('views');
-  root.innerHTML = '';
-  const view = document.createElement('div');
-  view.className = 'view' + (currentView==='flow' ? ' view-wide' : '');
-  root.appendChild(view);
-  if(currentView==='home') renderHome(view);
-  else if(currentView==='overview') renderOverview(view);
-  else if(currentView==='expenses') renderExpenses(view);
-  else if(currentView==='actual') renderActual(view);
-  else if(currentView==='income') renderIncome(view);
-  else if(currentView==='savings') renderSavings(view);
-  else if(currentView==='forecast') renderForecast(view);
-  else if(currentView==='scenarios') renderScenarios(view);
-  else if(currentView==='flow') renderFlow(view);
-  else if(currentView==='settings') renderSettings(view);
-}
-
-/* ============================= HOME ============================= */
-
-const HOME_ICONS = {
-  overview:'<path d="M3 3v18h18"/><rect x="7" y="12" width="3" height="6"/><rect x="12" y="8" width="3" height="10"/><rect x="17" y="5" width="3" height="13"/>',
-  expenses:'<path d="M6 2h12v20l-3-2-3 2-3-2-3 2z"/><line x1="9" y1="7" x2="15" y2="7"/><line x1="9" y1="11" x2="15" y2="11"/><line x1="9" y1="15" x2="13" y2="15"/>',
-  actual:'<polyline points="9 11 12 14 20 6"/><path d="M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9"/>',
-  income:'<rect x="2" y="6" width="20" height="13" rx="2"/><path d="M16 12.5h2"/><path d="M2 10h20"/>',
-  savings:'<path d="M19 9a7 7 0 1 0-13.4 2.8L4 16h3l1 3h3v-2h2v2h3l1-3a7 7 0 0 0 2-8z"/><circle cx="15" cy="9" r="1"/>',
-  forecast:'<polyline points="3 17 9 11 13 15 21 7"/><polyline points="15 7 21 7 21 13"/>',
-  scenarios:'<circle cx="6" cy="6" r="2"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="12" r="2"/><path d="M8 6h3a4 4 0 0 1 4 4v0M8 18h3a4 4 0 0 0 4-4v0"/>',
-  flow:'<path d="M3 6c6 0 6 6 12 6h6"/><path d="M3 18c6 0 6-6 12-6"/><path d="M3 12h6"/>',
-  settings:'<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3H9a1.6 1.6 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8V9a1.6 1.6 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z"/>'
-};
-function homeIcon(key){
-  return `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${HOME_ICONS[key]||''}</svg>`;
-}
-
-function renderHome(root){
-  const h = new Date().getHours();
-  const hello = h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening';
-  const left = leftover();
-  const plural = (n, one, many)=> `${n} ${n===1 ? one : (many || one+'s')}`;
-  const done = state.expenses.filter(e=> e.actioned).length;
-  const actualTotal = totalActual();
-  const tiles = [
-    { v:'overview',  t:'Overview',  fig:`${fmt(totalMonthlyExpenses())}/mo across ${plural(Object.keys(categoryTotals()).length,'category','categories')}`, d:'Where the month\'s money goes, by category.' },
-    { v:'expenses',  t:'Expenses',  fig:`${fmt(totalMonthlyExpenses())}/mo · ${plural(state.expenses.length,'bill')}` + (state.accounts.length && state.expenses.length ? ` · ${done} done` : ''), d:'Bills, accounts and transfers.' },
-    { v:'actual',    t:'Actual',    fig: state.actuals.length ? `${fmt(actualTotal)} recorded` : 'No spending entered yet', d:'Real spending against your budget.' },
-    { v:'income',    t:'Income',    fig:`${fmt(totalMonthlyIncome())}/mo`, d:'Everyone\'s pay and how often it arrives.' },
-    { v:'savings',   t:'Savings',   fig:`${fmt(totalMonthlySavings())}/mo · ${plural(state.savings.buckets.length,'goal')}`, d:'Goals, targets and who\'s contributing.' },
-    { v:'forecast',  t:'Forecast',  fig:`${(state.forecast && state.forecast.months) || 18}-month outlook`, d:'Project your balance forward.' },
-    { v:'scenarios', t:'Scenarios', fig: state.scenarios.length ? `${plural(state.scenarios.length,'scenario')} saved` : 'Test a what-if budget', d:'Try changes without touching the real budget.' },
-    { v:'flow',      t:'Flow',      fig:'Every dollar, start to finish', d:'Income flowing into bills and savings.' },
-    { v:'settings',  t:'Settings',  fig:`${state.users.length} ${state.users.length===1?'person':'people'} · ${plural(state.accounts.length,'account')}`, d:'People, categories, security and export.' }
-  ];
-  const status = left < -0.004
-    ? `<div class="flow-callout warn">⚠ Over budget by ${fmt(-left)}/mo. Expenses and savings add up to more than your income.</div>`
-    : left > 0.004
-      ? `<div class="flow-callout good">💰 ${fmt(left)}/mo left over after bills and savings.</div>`
-      : `<div class="flow-callout neutral">Every dollar of income is allocated.</div>`;
-  root.innerHTML = `
-    <h2 class="home-hello">${hello}</h2>
-    <p class="home-sub">${escapeHtml(state.budgetName || 'Your household budget')} · choose where to go</p>
-    ${state.income.earners.length || state.expenses.length ? status : ''}
-    <div class="home-grid">
-      ${tiles.map(x=> `<button class="home-tile" data-go="${x.v}" aria-label="${escapeHtml(x.t)}: ${escapeHtml(x.fig)}">
-        <span class="home-ico">${homeIcon(x.v)}</span>
-        <span class="t">${escapeHtml(x.t)}</span>
-        <span class="fig">${escapeHtml(x.fig)}</span>
-        <span class="d">${escapeHtml(x.d)}</span>
-      </button>`).join('')}
-    </div>`;
-  root.querySelectorAll('[data-go]').forEach(b=> b.addEventListener('click', ()=> setView(b.dataset.go)));
-}
-
-/* ============================= OVERVIEW ============================= */
-
-function renderOverview(root){
-  root.innerHTML = `
-    <h2>Where the month's money goes</h2>
-    <p class="lede">A running picture of income, fixed costs and savings, built from your Expenses, Income and Savings tabs.</p>
-    <div class="overview-grid">
-      <div>
-        <div class="block-head"><h3>By category</h3></div>
-        <div id="donutWrap" class="chart-wrap"></div>
-        <ul class="legend" id="legendList"></ul>
-      </div>
-      <div>
-        <div class="block-head"><h3>Largest commitments</h3><span class="hint">Monthly equivalent</span></div>
-        <table class="top-items" id="topItems"></table>
-
-        <div class="block-head" style="margin-top:26px;"><h3>Monthly balance</h3></div>
-        <div class="chart-wrap" id="balanceBar"></div>
-      </div>
-    </div>
-  `;
-
-  const totals = categoryTotals();
-  const cats = Object.keys(totals).sort((a,b)=> totals[b]-totals[a]);
-  const grand = cats.reduce((s,c)=> s+totals[c], 0) || 1;
-
-  const donutData = cats.map(c=> ({ label:c, value: totals[c], color: resolveVar(colorFor(c)) }));
-  document.getElementById('donutWrap').appendChild(donutChart(donutData, grand));
-
-  const legend = document.getElementById('legendList');
-  cats.forEach(c=>{
-    const li = document.createElement('li');
-    li.innerHTML = `<span class="swatch" style="background:${colorFor(c)}"></span>
-      <span class="name">${escapeHtml(titleCase(c))}</span>
-      <span class="amt">${fmt(totals[c])}</span>
-      <span class="pct">${pct(totals[c]/grand)}</span>`;
-    legend.appendChild(li);
-  });
-  if(cats.length===0){ legend.innerHTML = '<div class="empty">No expenses yet — add some in the Expenses tab.</div>'; }
-
-  const top = [...state.expenses].sort((a,b)=> monthlyOf(b)-monthlyOf(a)).slice(0,8);
-  const tbl = document.getElementById('topItems');
-  tbl.innerHTML = top.map(e=> `<tr>
-      <td><span class="tag" style="background:${colorFor(e.category)}">${escapeHtml(titleCase(e.category))}</span></td>
-      <td>${escapeHtml(e.item||'Untitled')}</td>
-      <td class="amt">${fmt(monthlyOf(e))}</td>
-    </tr>`).join('') || '<tr><td class="empty">Nothing to show yet.</td></tr>';
-
-  const inc = totalMonthlyIncome(), exp = totalMonthlyExpenses(), sav = totalMonthlySavings();
-  document.getElementById('balanceBar').appendChild(balanceChart(inc, exp, sav));
-}
-
-function titleCase(s){
-  return (s||'').toLowerCase().replace(/\b\w/g, c=>c.toUpperCase());
-}
-function escapeHtml(s){
-  return String(s).replace(/[&<>"']/g, m=> ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
-}
-
-/* ---- donut chart (pure SVG) ---- */
-function donutChart(data, total){
-  const size = 220, r = 84, cx=110, cy=110, sw=26;
-  const ns = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(ns,'svg');
-  svg.setAttribute('viewBox','0 0 220 220');
-  svg.setAttribute('width','220'); svg.setAttribute('height','220');
-  svg.style.display='block'; svg.style.margin='0 auto';
-
-  const bg = document.createElementNS(ns,'circle');
-  bg.setAttribute('cx',cx); bg.setAttribute('cy',cy); bg.setAttribute('r',r);
-  bg.setAttribute('fill','none'); bg.setAttribute('stroke', resolveVar('var(--rule)')); bg.setAttribute('stroke-width', sw);
-  svg.appendChild(bg);
-
-  let offset = 0;
-  const circumference = 2 * Math.PI * r;
-  const labelGroup = document.createElementNS(ns,'g');
-  data.forEach(d=>{
-    const frac = total>0 ? d.value/total : 0;
-    const len = frac * circumference;
-    const seg = document.createElementNS(ns,'circle');
-    seg.setAttribute('cx',cx); seg.setAttribute('cy',cy); seg.setAttribute('r',r);
-    seg.setAttribute('fill','none'); seg.setAttribute('stroke', d.color); seg.setAttribute('stroke-width', sw);
-    seg.setAttribute('stroke-dasharray', `${len} ${circumference-len}`);
-    seg.setAttribute('stroke-dashoffset', -offset);
-    seg.setAttribute('transform', `rotate(-90 ${cx} ${cy})`);
-    svg.appendChild(seg);
-
-    if(frac >= 0.035){
-      const midArc = offset + len/2;
-      const thetaDeg = -90 + (midArc/circumference)*360;
-      const thetaRad = thetaDeg * Math.PI/180;
-      const lx = cx + r*Math.cos(thetaRad);
-      const ly = cy + r*Math.sin(thetaRad);
-      const t = document.createElementNS(ns,'text');
-      t.setAttribute('x', lx); t.setAttribute('y', ly+4);
-      t.setAttribute('text-anchor','middle'); t.setAttribute('font-size','11.5');
-      t.setAttribute('font-weight','700'); t.setAttribute('fill', '#fff');
-      t.setAttribute('paint-order','stroke');
-      t.setAttribute('stroke', 'rgba(0,0,0,0.35)'); t.setAttribute('stroke-width','2.5');
-      t.textContent = Math.round(frac*100) + '%';
-      labelGroup.appendChild(t);
-    }
-    offset += len;
-  });
-  svg.appendChild(labelGroup);
-
-  const label = document.createElementNS(ns,'text');
-  label.setAttribute('x',cx); label.setAttribute('y',cy-4);
-  label.setAttribute('text-anchor','middle'); label.setAttribute('font-size','19');
-  label.setAttribute('font-weight','600'); label.setAttribute('fill', resolveVar('var(--ink)'));
-  label.textContent = fmt(total);
-  svg.appendChild(label);
-  const label2 = document.createElementNS(ns,'text');
-  label2.setAttribute('x',cx); label2.setAttribute('y',cy+14);
-  label2.setAttribute('text-anchor','middle'); label2.setAttribute('font-size','10.5');
-  label2.setAttribute('fill', resolveVar('var(--ink-soft)'));
-  label2.textContent = 'per month';
-  svg.appendChild(label2);
-
-  return svg;
-}
-
-function balanceChart(income, expenses, savings){
-  const ns='http://www.w3.org/2000/svg';
-  const w=440, h=90, pad=14;
-  const svg = document.createElementNS(ns,'svg');
-  svg.setAttribute('viewBox',`0 0 ${w} ${h}`);
-  svg.setAttribute('width','100%'); svg.setAttribute('height',h);
-  const max = Math.max(income, expenses+savings, 1);
-  const rows = [
-    { label:'Income', value: income, color: resolveVar('var(--brand)') },
-    { label:'Expenses', value: expenses, color: resolveVar('var(--cat-loans)') },
-    { label:'Savings', value: savings, color: resolveVar('var(--savings)') }
-  ];
-  const bh = 18, gap = 12;
-  rows.forEach((r,i)=>{
-    const y = i*(bh+gap) + 8;
-    const bw = (r.value/max) * (w - pad*2 - 90);
-    const t = document.createElementNS(ns,'text');
-    t.setAttribute('x',0); t.setAttribute('y', y+bh-5); t.setAttribute('font-size','11.5');
-    t.setAttribute('fill', resolveVar('var(--ink-soft)'));
-    t.textContent = r.label;
-    svg.appendChild(t);
-    const rect = document.createElementNS(ns,'rect');
-    rect.setAttribute('x',80); rect.setAttribute('y',y); rect.setAttribute('height',bh);
-    rect.setAttribute('width', Math.max(bw,2)); rect.setAttribute('rx',2);
-    rect.setAttribute('fill', r.color);
-    svg.appendChild(rect);
-    const vt = document.createElementNS(ns,'text');
-    vt.setAttribute('x', 88+bw); vt.setAttribute('y', y+bh-5); vt.setAttribute('font-size','11.5');
-    vt.setAttribute('fill', resolveVar('var(--ink)')); vt.setAttribute('font-weight','600');
-    vt.textContent = fmt(r.value);
-    svg.appendChild(vt);
-  });
-  return svg;
-}
-
-/* ============================= EXPENSES ============================= */
-
-function whoOptions(selected){
-  const opts = ['All', ...state.users];
-  return opts.map(u=> `<option value="${escapeHtml(u)}" ${u===selected?'selected':''}>${escapeHtml(u)}</option>`).join('');
-}
-
-function accountOptions(selected){
-  const opts = [`<option value="" ${!selected?'selected':''}>—</option>`]
-    .concat(state.accounts.map(a=> `<option value="${escapeHtml(a.id)}" ${a.id===selected?'selected':''}>${escapeHtml(a.name)}</option>`));
-  return opts.join('');
-}
-
-function accountSummary(accountId){
-  const items = state.expenses.filter(e=> (e.account||'') === accountId);
-  return {
-    monthly: items.reduce((s,e)=> s + monthlyOf(e), 0),
-    count: items.length,
-    done: items.filter(e=> e.actioned).length
-  };
-}
-
-// ---- Transfers per person ----
-// Bills nominated to an account are paid by: the person named on the bill, or for
-// shared bills (Who = "All", or someone no longer in the household) everyone equally.
-// Each person transfers fortnightly or monthly (defaulting to how they're paid on the
-// Income tab); fortnightly = monthly share / 2, matching how pay is counted. These
-// preferences and the "Transferred" ticks live in the existing forecast JSON column,
-// so no database change is needed.
-function transferPrefs(){
-  const f = state.forecast || {};
-  return { freq: f.transferFreq || {}, done: f.transferDone || {} };
-}
-function setTransferPrefs(freq, done){
-  state.forecast = Object.assign({}, state.forecast, { transferFreq: freq, transferDone: done });
-}
-function personTransferFreq(person){
-  const saved = transferPrefs().freq[person];
-  if(saved === 'FORTNIGHTLY' || saved === 'MONTHLY') return saved;
-  const earner = state.income.earners.find(p=> (p.name||'').trim().toLowerCase() === person.trim().toLowerCase());
-  if(earner) return earnerFreq(earner);
-  return anyFortnightlyEarner() ? 'FORTNIGHTLY' : 'MONTHLY';
-}
-function expenseShares(e){
-  if(!state.users.length) return {};
-  if(state.users.includes(e.person)) return { [e.person]: 1 };
-  const each = 1 / state.users.length, out = {};
-  state.users.forEach(u=> out[u] = each);
-  return out;
-}
-// { person: { accountId: monthlyAmount } } for every account with bills nominated to it
-function transfersByPerson(){
-  const out = {};
-  state.users.forEach(u=> out[u] = {});
-  state.expenses.forEach(e=>{
-    if(!e.account || !state.accounts.some(a=> a.id===e.account)) return;
-    const shares = expenseShares(e);
-    Object.keys(shares).forEach(u=>{ out[u][e.account] = (out[u][e.account]||0) + monthlyOf(e)*shares[u]; });
-  });
-  return out;
-}
-const doneKey = (person, accId)=> person + '|' + accId;
-
-function accountOptions(selected){
-  const opts = [`<option value="" ${!selected?'selected':''}>—</option>`]
-    .concat(state.accounts.map(a=> `<option value="${escapeHtml(a.id)}" ${a.id===selected?'selected':''}>${escapeHtml(a.name)}</option>`));
-  return opts.join('');
-}
-
-function accountSummary(accountId){
-  const items = state.expenses.filter(e=> (e.account||'') === accountId);
-  return {
-    monthly: items.reduce((s,e)=> s + monthlyOf(e), 0),
-    count: items.length,
-    done: items.filter(e=> e.actioned).length
-  };
-}
-
-function renderAccountsPanel(){
-  const wrap = document.getElementById('accountsPanel');
-  const row = (a, s, isUnassigned)=>{
-    const prog = s.count ? `${s.done} of ${s.count} done` : 'No bills';
-    return `<div class="acct-row">
-      ${isUnassigned
-        ? `<span style="font-weight:600; color:var(--ink-soft);">Not assigned</span><span class="details-col"></span>`
-        : `<input type="text" value="${escapeHtml(a.name)}" data-acc-id="${escapeHtml(a.id)}" data-acc-field="name" aria-label="Account name">
-           <input class="details-col" type="text" value="${escapeHtml(a.details||'')}" data-acc-id="${escapeHtml(a.id)}" data-acc-field="details" placeholder="Details (optional)" aria-label="Account details">`}
-      <span class="num">${fmt(s.monthly, 2)}<span style="color:var(--ink-soft); font-size:11px;"> /mo</span></span>
-      <span class="prog ${s.count && s.done===s.count ? 'complete' : ''}">${prog}</span>
-      ${isUnassigned ? '<span></span>' : `<button class="icon-btn" data-del-acc="${escapeHtml(a.id)}" title="Remove account">✕</button>`}
-    </div>`;
-  };
-
-  // Per-person transfer cards
-  let xferHtml = '';
-  if(state.accounts.length && state.users.length){
-    const byPerson = transfersByPerson();
-    const { done } = transferPrefs();
-    const anyAssigned = state.users.some(u=> Object.keys(byPerson[u]).length);
-    if(anyAssigned){
-      xferHtml = `
-        <div class="block-head" style="margin:18px 0 8px;"><h3 style="font-size:14px;">Transfers by person</h3>
-          <span class="hint">Shared bills are split evenly; personal bills go to that person</span></div>
-        <div class="xfer-grid">
-          ${state.users.map((u,i)=>{
-            const freq = personTransferFreq(u), div = freq==='FORTNIGHTLY' ? 2 : 1, per = freq==='FORTNIGHTLY' ? 'fortnight' : 'month';
-            const lines = state.accounts.filter(a=> (byPerson[u][a.id]||0) > 0.004);
-            const total = lines.reduce((s,a)=> s + byPerson[u][a.id]/div, 0);
-            return `<div class="xfer-card">
-              <div class="xfer-head">
-                <span class="dot" style="background:${colorForPerson(u,i)}"></span>
-                <strong>${escapeHtml(u)}</strong>
-                <select data-xfer-freq="${escapeHtml(u)}" aria-label="How often ${escapeHtml(u)} transfers">
-                  <option value="FORTNIGHTLY" ${freq==='FORTNIGHTLY'?'selected':''}>Fortnightly</option>
-                  <option value="MONTHLY" ${freq==='MONTHLY'?'selected':''}>Monthly</option>
-                </select>
-              </div>
-              ${lines.length ? lines.map(a=>{
-                const k = doneKey(u, a.id), isDone = !!done[k];
-                return `<label class="xfer-line ${isDone?'done':''}">
-                  <input type="checkbox" data-xfer-done="${escapeHtml(k)}" ${isDone?'checked':''} aria-label="${escapeHtml(u)} transferred to ${escapeHtml(a.name)}">
-                  <span class="xfer-acc">${escapeHtml(a.name)}</span>
-                  <span class="num">${fmt(byPerson[u][a.id]/div, 2)}</span>
-                </label>`;}).join('')
-                : `<div class="empty" style="padding:4px 0;">Nothing to transfer.</div>`}
-              ${lines.length ? `<div class="xfer-total"><span>Total per ${per}</span><span class="num">${fmt(total, 2)}</span></div>` : ''}
-            </div>`;
-          }).join('')}
-        </div>`;
-    }
-  }
-
-  const unassigned = accountSummary('');
-  const anyDone = state.expenses.some(e=> e.actioned) || Object.values(transferPrefs().done).some(Boolean);
-  wrap.innerHTML = `
-    <div class="acct-panel">
-      <div class="block-head" style="margin-bottom:8px;"><h3>Bank accounts &amp; transfers</h3>
-        <span class="hint">Nominate an account for each bill, then tick bills off as they're paid or transferred</span></div>
-      ${state.accounts.length ? `
-        <div class="acct-row head"><span>Account</span><span class="details-col">Details</span><span class="num">Monthly</span><span class="prog">Actioned</span><span></span></div>
-        ${state.accounts.map(a=> row(a, accountSummary(a.id), false)).join('')}
-        ${unassigned.count ? row(null, unassigned, true) : ''}`
-      : `<div class="empty" style="padding:6px 0 0;">No accounts yet. Add one below, e.g. "Bills account" or "Mortgage offset".</div>`}
-      ${xferHtml}
-      ${state.accounts.length && !state.users.length ? `<p style="font-size:12px; color:var(--ink-soft); margin:12px 0 0;">Add people in Settings to see how much each person should transfer.</p>` : ''}
-      <div class="acct-actions">
-        <input type="text" id="newAccountInput" placeholder="New account name">
-        <button class="btn small ghost" id="addAccountBtn">+ Add account</button>
-        ${anyDone ? `<button class="btn small ghost" id="untickAllBtn" style="margin-left:auto;" title="Clear every Done and Transferred tick, e.g. at the start of a new pay cycle">Untick all</button>` : ''}
-      </div>
-    </div>`;
-
-  wrap.querySelectorAll('input[data-acc-id]').forEach(inp=>{
-    inp.addEventListener('change', ()=>{
-      const acc = state.accounts.find(a=> a.id===inp.dataset.accId);
-      if(!acc) return;
-      const v = inp.value.trim();
-      if(inp.dataset.accField==='name'){ if(v) acc.name = v; }
-      else acc.details = v;
-      saveState(); render();
-    });
-  });
-  wrap.querySelectorAll('[data-xfer-freq]').forEach(sel=>{
-    sel.addEventListener('change', ()=>{
-      const { freq, done } = transferPrefs();
-      setTransferPrefs(Object.assign({}, freq, { [sel.dataset.xferFreq]: sel.value }), done);
-      saveState(); render();
-    });
-  });
-  wrap.querySelectorAll('[data-xfer-done]').forEach(cb=>{
-    cb.addEventListener('change', ()=>{
-      const { freq, done } = transferPrefs();
-      const next = Object.assign({}, done);
-      if(cb.checked) next[cb.dataset.xferDone] = true; else delete next[cb.dataset.xferDone];
-      setTransferPrefs(freq, next);
-      saveState(); render();
-    });
-  });
-  wrap.querySelectorAll('[data-del-acc]').forEach(btn=>{
-    btn.addEventListener('click', ()=>{
-      const id = btn.dataset.delAcc;
-      const acc = state.accounts.find(a=> a.id===id);
-      const n = state.expenses.filter(e=> e.account===id).length;
-      if(n && !confirm(`Remove "${acc ? acc.name : 'this account'}"? ${n} bill${n===1?'':'s'} nominated to it will become "not assigned".`)) return;
-      state.accounts = state.accounts.filter(a=> a.id!==id);
-      state.expenses.forEach(e=>{ if(e.account===id) e.account=''; });
-      const { freq, done } = transferPrefs();
-      const next = {}; Object.keys(done).forEach(k=>{ if(!k.endsWith('|'+id)) next[k] = done[k]; });
-      setTransferPrefs(freq, next);
-      saveState(); render();
-    });
-  });
-  const addAcc = ()=>{
-    const input = document.getElementById('newAccountInput');
-    const name = input.value.trim();
-    if(!name) return;
-    state.accounts.push({ id:newId(), name, details:'' });
-    saveState(); render();
-  };
-  document.getElementById('addAccountBtn').addEventListener('click', addAcc);
-  document.getElementById('newAccountInput').addEventListener('keydown', e=>{ if(e.key==='Enter') addAcc(); });
-  const untick = document.getElementById('untickAllBtn');
-  if(untick) untick.addEventListener('click', ()=>{
-    if(!confirm('Clear every Done and Transferred tick? Use this at the start of a new month or pay cycle.')) return;
-    state.expenses.forEach(e=>{ e.actioned = false; });
-    setTransferPrefs(transferPrefs().freq, {});
-    saveState(); render();
+// Fills in image thumbnails in the open editor once they've downloaded.
+function loadThumbs(){
+  document.querySelectorAll('img[data-thumb]').forEach(async img=>{
+    const path = img.dataset.thumb;
+    if(THUMBS[path]){ img.src = THUMBS[path]; return; }
+    try{ const b = await fileBlob({ path }); THUMBS[path] = URL.createObjectURL(b); img.src = THUMBS[path]; }catch(e){ /* leave the placeholder */ }
   });
 }
-
-function renderExpenses(root){
-  root.innerHTML = `
-    <h2>Expenses</h2>
-    <p class="lede">Every bill and outgoing, grouped by category. Enter the amount at whatever frequency the bill actually arrives — the ledger converts it to a monthly figure automatically. Rename a category by editing its name; manage people and categories in Settings.</p>
-    <div id="accountsPanel"></div>
-    <div id="groups"></div>
-    <div class="add-inline" style="max-width:320px;">
-      <input type="text" id="newCatInput" placeholder="New category name">
-      <button class="btn small ghost" id="addCatBtn">+ Add category</button>
-    </div>
-  `;
-
-  renderAccountsPanel();
-
-  const totals = categoryTotals();
-  const cats = allCategories();
-  const orderedCats = [...cats].sort((a,b)=> (totals[b]||0)-(totals[a]||0));
-
-  const groupsEl = document.getElementById('groups');
-  if(orderedCats.length===0){
-    groupsEl.innerHTML = '<div class="empty">No categories yet. Add one below.</div>';
-  }
-
-  orderedCats.forEach(cat=>{
-    const items = state.expenses.filter(e=> (e.category||'UNSORTED').toUpperCase()===cat);
-    const group = document.createElement('div');
-    group.className = 'cat-group';
-    group.innerHTML = `
-      <div class="cat-group-head">
-        <span class="swatch" style="background:${colorFor(cat)}"></span>
-        <input type="text" class="cat-rename" data-oldname="${escapeHtml(cat)}" value="${escapeHtml(titleCase(cat))}"
-          style="border:none;background:transparent;font-weight:600;font-size:12.5px;text-transform:uppercase;letter-spacing:0.05em;width:220px;padding:3px 4px;border-radius:3px;">
-        <span class="total">${fmt(totals[cat]||0)} / mo</span>
-        <button class="icon-btn" data-delcat="${escapeHtml(cat)}" title="Remove category">✕</button>
-      </div>
-      <div class="exp-scroll"><table class="exp">
-        <thead><tr>
-          <th style="width:21%">Item</th>
-          <th style="width:11%">Who</th>
-          <th style="width:11%">Frequency</th>
-          <th style="width:12%">Amount</th>
-          <th style="width:11%">Monthly</th>
-          <th style="width:20%">Account</th>
-          <th style="width:7%; text-align:center;" title="Tick once this has been paid or transferred">Done</th>
-          <th></th>
-        </tr></thead>
-        <tbody></tbody>
-      </table></div>
-      <div class="add-row-bar">
-        <button class="btn small ghost" data-addto="${escapeHtml(cat)}">+ Add item to ${escapeHtml(titleCase(cat))}</button>
-      </div>
-    `;
-    const tbody = group.querySelector('tbody');
-    items.forEach(e=>{
-      const tr = document.createElement('tr');
-      tr.innerHTML = `
-        <td><input type="text" value="${escapeHtml(e.item)}" data-id="${e.id}" data-field="item"></td>
-        <td><select data-id="${e.id}" data-field="person">${whoOptions(e.person)}</select></td>
-        <td>
-          <select data-id="${e.id}" data-field="frequency">
-            <option value="MONTHLY" ${e.frequency==='MONTHLY'?'selected':''}>Monthly</option>
-            <option value="YEARLY" ${e.frequency==='YEARLY'?'selected':''}>Yearly</option>
-          </select>
-        </td>
-        <td><input class="amt" type="text" inputmode="decimal" step="0.01" value="${e.amount}" data-id="${e.id}" data-field="amount"></td>
-        <td class="amt">${fmt(monthlyOf(e), 2)}</td>
-        <td><select data-id="${e.id}" data-field="account">${accountOptions(e.account)}</select></td>
-        <td class="done-cell"><input type="checkbox" data-id="${e.id}" data-field="actioned" ${e.actioned?'checked':''} aria-label="Actioned"></td>
-        <td class="actions"><button class="icon-btn" data-del="${e.id}" title="Remove">✕</button></td>
-      `;
-      if(e.actioned) tr.classList.add('done');
-      tbody.appendChild(tr);
-    });
-    if(items.length===0){
-      const tr = document.createElement('tr');
-      tr.innerHTML = `<td colspan="8" class="empty" style="padding:10px;">No items in this category yet.</td>`;
-      tbody.appendChild(tr);
-    }
-    groupsEl.appendChild(group);
-  });
-
-  groupsEl.querySelectorAll('table.exp input,table.exp select').forEach(el=>{
-    el.addEventListener('change', (ev)=>{
-      const id = ev.target.dataset.id, field = ev.target.dataset.field;
-      const exp = state.expenses.find(x=>x.id===id);
-      if(!exp) return;
-      if(field==='actioned') exp.actioned = ev.target.checked;
-      else exp[field] = field==='amount' ? parseFloat(ev.target.value)||0 : ev.target.value;
-      saveState();
-      render();
-    });
-  });
-  groupsEl.querySelectorAll('[data-del]').forEach(btn=>{
-    btn.addEventListener('click', ()=>{
-      state.expenses = state.expenses.filter(x=> x.id !== btn.dataset.del);
-      syncDeleteRow('expenses', btn.dataset.del);
-      saveState(); render();
-    });
-  });
-  groupsEl.querySelectorAll('[data-addto]').forEach(btn=>{
-    btn.addEventListener('click', ()=>{
-      state.expenses.push({ id:newId(), category:btn.dataset.addto, item:'New item', person:'All', frequency:'MONTHLY', amount:0 });
-      saveState(); render();
-    });
-  });
-  groupsEl.querySelectorAll('.cat-rename').forEach(inp=>{
-    inp.addEventListener('change', ()=>{
-      renameCategory(inp.dataset.oldname, inp.value.trim());
-    });
-  });
-  groupsEl.querySelectorAll('[data-delcat]').forEach(btn=>{
-    btn.addEventListener('click', ()=>{
-      deleteCategory(btn.dataset.delcat);
-    });
-  });
-
-  document.getElementById('addCatBtn').addEventListener('click', ()=>{
-    const input = document.getElementById('newCatInput');
-    const name = input.value.trim();
-    if(!name) return;
-    addCategory(name);
-  });
-}
-
-function addCategory(name){
-  name = name.toUpperCase();
-  if(!state.categories.includes(name)) state.categories.push(name);
-  colorFor(name);
-  saveState(); render();
-}
-function renameCategory(oldName, newName){
-  if(!newName || newName.toUpperCase()===oldName){ render(); return; }
-  newName = newName.toUpperCase();
-  state.categories = state.categories.map(c=> c===oldName ? newName : c);
-  if(!state.categories.includes(newName)) state.categories.push(newName);
-  state.expenses.forEach(e=>{ if((e.category||'').toUpperCase()===oldName) e.category = newName; });
-  state.actuals.forEach(a=>{ if((a.category||'').toUpperCase()===oldName) a.category = newName; });
-  if(CATEGORY_COLORS[oldName] && !CATEGORY_COLORS[newName]){
-    CATEGORY_COLORS[newName] = CATEGORY_COLORS[oldName];
-  }
-  if(state.categoryColors[oldName] && !state.categoryColors[newName]){
-    state.categoryColors[newName] = state.categoryColors[oldName];
-    delete state.categoryColors[oldName];
-  }
-  saveState(); render();
-}
-function deleteCategory(name){
-  const expCount = state.expenses.filter(e=> (e.category||'').toUpperCase()===name).length;
-  if(expCount > 0){
-    alert(`"${titleCase(name)}" still has ${expCount} budgeted item(s). Move or remove them first.`);
-    return;
-  }
-  const actualCount = state.actuals.filter(a=> (a.category||'').toUpperCase()===name).length;
-  if(actualCount > 0){
-    if(!confirm(`"${titleCase(name)}" has ${actualCount} actual entr${actualCount===1?'y':'ies'}. Move ${actualCount===1?'it':'them'} to "Unsorted" and delete the category?`)) return;
-    if(!state.categories.includes('UNSORTED')) state.categories.push('UNSORTED');
-    state.actuals.forEach(a=>{ if((a.category||'').toUpperCase()===name) a.category = 'UNSORTED'; });
-  }
-  state.categories = state.categories.filter(c=> c!==name);
-  delete state.categoryColors[name];
-  saveState(); render();
-}
-function setCategoryColor(name, hex){
-  state.categoryColors[name] = hex;
-  saveState(); render();
-}
-function resetCategoryColor(name){
-  delete state.categoryColors[name];
-  saveState(); render();
-}
-
-/* ============================= ACTUAL VS BUDGET ============================= */
-
-function totalActualForCategory(cat){
-  return state.actuals.filter(a=> (a.category||'').toUpperCase()===cat).reduce((s,a)=> s+(Number(a.amount)||0), 0);
-}
-function totalActual(){
-  return state.actuals.reduce((s,a)=> s+(Number(a.amount)||0), 0);
-}
-function allActualCategories(){
-  const derived = Array.from(new Set(state.actuals.map(a=> (a.category||'UNSORTED').toUpperCase())));
-  return Array.from(new Set([...allCategories(), ...derived]));
-}
-
-function renderActual(root){
-  const budgetedTotal = totalMonthlyExpenses();
-  const actualTotal = totalActual();
-  const variance = actualTotal - budgetedTotal;
-
-  root.innerHTML = `
-    <h2>Actual vs budget</h2>
-    <p class="lede">Track what you actually spent against what you budgeted. Type into the grid like a spreadsheet, paste rows straight from Excel, or import a bank statement export.</p>
-
-    <div class="bva-summary">
-      <div class="mini-card"><div class="label">Budgeted</div><div class="value">${fmt(budgetedTotal)}</div></div>
-      <div class="mini-card"><div class="label">Actual</div><div class="value">${fmt(actualTotal)}</div></div>
-      <div class="mini-card"><div class="label">Variance</div><div class="value" style="color:${variance>0? resolveVar('var(--warn)') : resolveVar('var(--good)')}">${variance>0?'+':''}${fmt(variance)}</div></div>
-    </div>
-
-    <div class="block-head"><h3>Import</h3></div>
-    <div class="io-grid" style="grid-template-columns:1fr;">
-      <div class="io-card">
-        <h4>Import bank statement</h4>
-        <p>Upload an .xlsx/.csv export from your bank. Transactions come in as "Unsorted" — assign categories in the grid below.</p>
-        <input type="file" id="bankImportFile" accept=".xlsx,.xls,.csv">
-      </div>
-    </div>
-    <div class="io-status" id="actualIoStatus"></div>
-
-    <div class="block-head" style="margin-top:28px;"><h3>By category</h3><span class="hint">Dark tick marks the budgeted amount</span></div>
-    <div id="bvaTable"></div>
-
-    <div class="block-head" style="margin-top:28px;"><h3>Actual entries</h3><span class="hint">Click any cell to edit — works like a spreadsheet</span></div>
-    <div id="actualEntries"></div>
-
-    <div class="paste-zone">
-      <div class="block-head"><h3>Paste from a spreadsheet</h3><span class="hint">Category, Description, Amount — one transaction per line, tab or comma separated</span></div>
-      <textarea id="pasteArea" placeholder="Groceries&#9;Woolworths&#9;85.40&#10;Bills&#9;Electricity&#9;150"></textarea>
-      <button class="btn small ghost" id="pasteAddBtn" style="margin-top:8px;">Add pasted rows</button>
-    </div>
-  `;
-
-  renderBvaTable();
-  renderActualEntries();
-
-  document.getElementById('bankImportFile').addEventListener('change', (ev)=>{
-    const file = ev.target.files[0];
-    if(file) importBankStatement(file);
-    ev.target.value = '';
-  });
-  document.getElementById('pasteAddBtn').addEventListener('click', ()=>{
-    const text = document.getElementById('pasteArea').value;
-    addPastedActualRows(text);
-  });
-}
-
-function addPastedActualRows(text){
-  if(!text || !text.trim()){ actualIoStatus('Paste some rows first.', true); return; }
-  const lines = text.split(/\r?\n/).map(l=>l.trim()).filter(Boolean);
-  let added = 0;
-  lines.forEach(line=>{
-    const parts = line.includes('\t') ? line.split('\t') : line.split(',');
-    let category, item, amount;
-    if(parts.length >= 3){
-      [category, item, amount] = parts;
-    } else if(parts.length === 2){
-      category = 'UNSORTED'; [item, amount] = parts;
-    } else {
-      return; // not enough info to make sense of this line
-    }
-    category = String(category||'Unsorted').trim().toUpperCase() || 'UNSORTED';
-    item = String(item||'').trim();
-    const amt = parseFloat(String(amount||'').replace(/[^0-9.\-]/g,'')) || 0;
-    if(!item) return;
-    if(!state.categories.includes(category)) state.categories.push(category);
-    state.actuals.push({ id:newId(), category, item, amount:amt });
-    added++;
-  });
-  if(added===0){ actualIoStatus('Could not find any usable rows in that paste.', true); return; }
-  saveState(); render();
-  actualIoStatus(`Added ${added} pasted row${added===1?'':'s'}.`, false);
-}
-
-function renderBvaTable(){
-  const wrap = document.getElementById('bvaTable');
-  const cats = allActualCategories();
-  const budgetTotals = categoryTotals();
-  const maxVal = Math.max(1, ...cats.map(c=> Math.max(budgetTotals[c]||0, totalActualForCategory(c))));
-
-  if(cats.length===0){ wrap.innerHTML = '<div class="empty">No categories yet.</div>'; return; }
-
-  wrap.innerHTML = cats.map(c=>{
-    const budgeted = budgetTotals[c]||0;
-    const actual = totalActualForCategory(c);
-    const variance = actual - budgeted;
-    const fillPct = Math.min(100, (actual/maxVal)*100);
-    const budgetPct = Math.min(100, (budgeted/maxVal)*100);
-    return `<div class="bva-row">
-      <span class="cat-name">${escapeHtml(titleCase(c))}</span>
-      <div class="bva-track">
-        <div class="bva-fill" style="width:${fillPct}%; background:${colorFor(c)}"></div>
-        <div class="bva-budget-mark" style="left:${budgetPct}%"></div>
-      </div>
-      <span class="amt">${fmt(budgeted)}</span>
-      <span class="amt">${fmt(actual)}</span>
-      <span class="amt variance ${variance>0?'over':'under'}">${variance>0?'+':''}${fmt(variance)}</span>
-      <button class="icon-btn" data-delbvacat="${escapeHtml(c)}" title="Delete category">✕</button>
-    </div>`;
-  }).join('');
-
-  wrap.querySelectorAll('[data-delbvacat]').forEach(btn=>{
-    btn.addEventListener('click', ()=> deleteCategory(btn.dataset.delbvacat));
-  });
-}
-
-let actualEditingNewCatId = null;
-
-function renderActualEntries(){
-  const wrap = document.getElementById('actualEntries');
-  const cats = allActualCategories();
-  const sorted = [...state.actuals].sort((a,b)=> monthlyOfActual(b)-monthlyOfActual(a));
-
-  const table = document.createElement('div');
-  table.className = 'sheet-wrap';
-  const tbl = document.createElement('table');
-  tbl.className = 'sheet';
-  tbl.innerHTML = `
-    <thead><tr>
-      <th style="width:34px;"></th>
-      <th style="width:22%">Category</th>
-      <th style="width:44%">Description</th>
-      <th style="width:18%">Amount</th>
-      <th style="width:36px;"></th>
-    </tr></thead>
-    <tbody></tbody>
-  `;
-  const tbody = tbl.querySelector('tbody');
-
-  if(sorted.length===0){
-    tbody.innerHTML = `<tr><td colspan="5" class="empty" style="padding:14px;">No actual entries yet — add a row below, paste from a spreadsheet, or import a bank statement.</td></tr>`;
-  }
-
-  sorted.forEach((a,i)=>{
-    const tr = document.createElement('tr');
-    const catCell = (a.id === actualEditingNewCatId)
-      ? `<input type="text" data-id="${a.id}" data-field="__newcat" placeholder="New category name" autofocus>`
-      : `<select data-id="${a.id}" data-field="category">
-          ${cats.map(c=> `<option value="${escapeHtml(c)}" ${((a.category||'').toUpperCase()===c)?'selected':''}>${escapeHtml(titleCase(c))}</option>`).join('')}
-          <option value="__new__">+ New category…</option>
-        </select>`;
-    tr.innerHTML = `
-      <td class="rownum">${i+1}</td>
-      <td>${catCell}</td>
-      <td><input type="text" value="${escapeHtml(a.item)}" data-id="${a.id}" data-field="item"></td>
-      <td><input class="amt" type="text" inputmode="decimal" step="0.01" value="${a.amount}" data-id="${a.id}" data-field="amount"></td>
-      <td class="actions-cell"><button class="icon-btn" data-delactual="${a.id}" title="Remove">✕</button></td>
-    `;
-    tbody.appendChild(tr);
-  });
-
-  const addRow = document.createElement('div');
-  addRow.className = 'sheet-addrow';
-  addRow.id = 'sheetAddRow';
-  addRow.innerHTML = `<span class="plus">+</span> Add row`;
-
-  table.appendChild(tbl);
-  wrap.innerHTML = '';
-  wrap.appendChild(table);
-  wrap.appendChild(addRow);
-
-  addRow.addEventListener('click', ()=>{
-    const cat = allActualCategories()[0] || 'UNSORTED';
-    const entry = { id:newId(), category:cat, item:'', amount:0 };
-    state.actuals.push(entry);
-    saveState(); render();
-    setTimeout(()=>{
-      const wrap2 = document.getElementById('actualEntries');
-      const input = wrap2 && wrap2.querySelector(`input[data-id="${entry.id}"][data-field="item"]`);
-      if(input) input.focus();
-    }, 30);
-  });
-
-  wrap.querySelectorAll('input,select').forEach(el=>{
-    el.addEventListener('change', (ev)=>{
-      const id = ev.target.dataset.id, field = ev.target.dataset.field;
-      const entry = state.actuals.find(x=>x.id===id);
-      if(!entry) return;
-
-      if(field==='category' && ev.target.value==='__new__'){
-        actualEditingNewCatId = id;
-        render();
-        setTimeout(()=>{
-          const wrap2 = document.getElementById('actualEntries');
-          const input = wrap2 && wrap2.querySelector(`input[data-field="__newcat"][data-id="${id}"]`);
-          if(input) input.focus();
-        }, 30);
-        return;
-      }
-      if(field==='__newcat'){
-        const name = ev.target.value.trim();
-        actualEditingNewCatId = null;
-        if(name){
-          const cat = name.toUpperCase();
-          if(!state.categories.includes(cat)) state.categories.push(cat);
-          entry.category = cat;
-        }
-        saveState(); render();
-        return;
-      }
-      entry[field] = field==='amount' ? (parseFloat(ev.target.value)||0) : ev.target.value;
-      saveState(); render();
-    });
-  });
-
-  // Escape cancels the inline new-category editor without committing
-  wrap.querySelectorAll('input[data-field="__newcat"]').forEach(inp=>{
-    inp.addEventListener('keydown', (ev)=>{
-      if(ev.key === 'Escape'){ actualEditingNewCatId = null; render(); }
-    });
-  });
-
-  wrap.querySelectorAll('[data-delactual]').forEach(btn=>{
-    btn.addEventListener('click', ()=>{
-      state.actuals = state.actuals.filter(x=> x.id!==btn.dataset.delactual);
-      syncDeleteRow('actuals', btn.dataset.delactual);
-      saveState(); render();
-    });
-  });
-}
-function monthlyOfActual(a){ return Number(a.amount)||0; }
-
-function actualIoStatus(msg, isError){
-  const el = document.getElementById('actualIoStatus');
-  if(!el) return;
-  el.textContent = msg;
-  el.className = 'io-status show ' + (isError ? 'err' : 'ok');
-}
-
-function bankLooksLikeDate(v){
-  if(v===''||v===null||v===undefined) return false;
-  if(typeof v === 'number') return Number.isInteger(v) && v > 20000 && v < 60000; // plausible Excel date serial
-  const s = String(v).trim();
-  return /^\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}$/.test(s) || /^\d{4}[\/\-]\d{1,2}[\/\-]\d{1,2}$/.test(s);
-}
-function bankLooksLikeAmount(v){
-  if(v===''||v===null||v===undefined) return false;
-  if(typeof v === 'number') return true;
-  const s = String(v).trim().replace(/[$,]/g,'');
-  return /^-?\d+(\.\d+)?$/.test(s);
-}
-function bankIsBlankRow(row){
-  return !row || row.every(c=> String(c===null||c===undefined?'':c).trim()==='');
-}
-function bankNumOf(v){
-  return typeof v === 'number' ? v : parseFloat(String(v||'').replace(/[$,]/g,''));
-}
-
-function parseBankWorkbook(wb){
-  const sheetName = wb.SheetNames[0];
-  let rows = XLSX.utils.sheet_to_json(wb.Sheets[sheetName], { header:1, defval:'' });
-  rows = rows.filter(r=> !bankIsBlankRow(r));
-  if(rows.length===0) return [];
-
-  // Some banks export a proper header row (Date, Description, Credit, Debit, Balance…);
-  // others (ANZ, Bendigo) export raw rows with no header at all. Detect which we've got.
-  const headerKeywords = /^(date|description|narrative|details|merchant|payee|memo|transaction|amount|debit|credit|balance|reference|account)/i;
-  const firstRow = rows[0];
-  const headerMatchCount = firstRow.filter(c=> typeof c === 'string' && headerKeywords.test(c.trim())).length;
-  const looksLikeHeader = headerMatchCount >= 2 && !bankLooksLikeDate(firstRow[0]);
-
-  let dataRows, header;
-  if(looksLikeHeader){
-    header = firstRow.map(h=> String(h||'').toLowerCase().trim());
-    dataRows = rows.slice(1);
-  } else {
-    header = null;
-    dataRows = rows;
-  }
-  dataRows = dataRows.filter(r=> !bankIsBlankRow(r));
-  if(dataRows.length===0) return [];
-
-  let dateIdx=-1, descIdx=null, amountIdx=-1, debitIdx=-1;
-
-  if(header){
-    // Named-column format (e.g. ING: Date, Description, Credit, Debit, Balance)
-    dateIdx = header.findIndex(h=> /date/.test(h));
-    descIdx = header.findIndex(h=> /(description|narrative|details|merchant|payee|memo|transaction)/.test(h));
-    debitIdx = header.findIndex(h=> /debit/.test(h));
-    amountIdx = header.findIndex(h=> h==='amount' || (/amount/.test(h) && !/debit|credit/.test(h)));
-  } else {
-    // No header — sniff column roles from the data itself (e.g. ANZ, Bendigo exports)
-    const sampleSize = Math.min(dataRows.length, 8);
-    const colCount = Math.max(...dataRows.map(r=>r.length));
-    const dateScore = new Array(colCount).fill(0);
-    for(let c=0;c<colCount;c++){
-      for(let i=0;i<sampleSize;i++){ if(bankLooksLikeDate(dataRows[i][c])) dateScore[c]++; }
-    }
-    dateIdx = dateScore.indexOf(Math.max(...dateScore));
-    if(dateScore[dateIdx]===0) dateIdx = -1;
-
-    // The amount column is numeric like several others might be (account/reference numbers),
-    // so prefer whichever numeric column actually has negative and/or decimal values.
-    const amountScore = new Array(colCount).fill(0);
-    const hasNeg = new Array(colCount).fill(false);
-    const hasDec = new Array(colCount).fill(false);
-    for(let c=0;c<colCount;c++){
-      if(c===dateIdx) continue;
-      for(let i=0;i<sampleSize;i++){
-        const v = dataRows[i][c];
-        if(bankLooksLikeAmount(v)){
-          amountScore[c]++;
-          const n = bankNumOf(v);
-          if(n<0) hasNeg[c]=true;
-          if(!Number.isInteger(n)) hasDec[c]=true;
-        }
-      }
-    }
-    let best=-1, bestWeight=-1;
-    for(let c=0;c<colCount;c++){
-      if(c===dateIdx || amountScore[c] < sampleSize*0.5) continue;
-      const w = amountScore[c] + (hasNeg[c]?100:0) + (hasDec[c]?10:0);
-      if(w>bestWeight){ bestWeight=w; best=c; }
-    }
-    amountIdx = best;
-    descIdx = null; // built from remaining columns below
-  }
-
-  function isConstantCol(c){
-    const vals = new Set(dataRows.map(r=> String(r[c]===null||r[c]===undefined?'':r[c]).trim()));
-    return vals.size <= 1;
-  }
-
-  // If a named "Amount" column (no separate Debit/Credit) never contains a negative
-  // value across the whole file, it can't be using the "negative = spend" convention —
-  // some banks list spend as plain positive numbers in a generic Amount column. Without
-  // this, every row would be silently skipped and the import would report zero rows
-  // with no indication why.
-  let amountColumnIsPositiveOnly = false;
-  if(header && debitIdx<0 && amountIdx>=0){
-    amountColumnIsPositiveOnly = dataRows.every(row=>{
-      const v = bankNumOf(row[amountIdx]);
-      return isNaN(v) || v >= 0;
-    });
-  }
-
-  const entries = [];
-  dataRows.forEach((row,i)=>{
-    let amt = 0;
-    if(debitIdx>=0 && row[debitIdx]!==''){
-      amt = Math.abs(bankNumOf(row[debitIdx])||0);
-    } else if(amountIdx!==null && amountIdx>=0){
-      const v = bankNumOf(row[amountIdx]);
-      if(!isNaN(v)){
-        if(v<0) amt = Math.abs(v);
-        else if(amountColumnIsPositiveOnly) amt = v;
-      }
-    }
-    if(amt<=0) return; // credits/deposits aren't spending — skip them
-
-    let desc;
-    if(descIdx!==null && descIdx>=0){
-      desc = String(row[descIdx]||'').trim();
-    } else {
-      // No named description column — stitch together whatever's left after removing
-      // the date, the amount, and any column that's identical on every row (account numbers etc.)
-      const parts = row.map((v,ci)=>{
-        if(ci===dateIdx || ci===amountIdx || isConstantCol(ci)) return null;
-        const s = String(v===null||v===undefined?'':v).trim();
-        return s || null;
-      }).filter(Boolean);
-      desc = parts.join(' ').replace(/\s+/g,' ').trim();
-    }
-    entries.push({ desc: desc || ('Transaction '+(i+1)), amount: Math.round(amt*100)/100 });
-  });
-  return entries;
-}
-
-function importBankStatement(file){
-  if(typeof XLSX === 'undefined'){
-    actualIoStatus('Could not load the Excel library — check your internet connection and try again.', true);
-    return;
-  }
-  const reader = new FileReader();
-  reader.onerror = ()=> actualIoStatus('Could not read that file.', true);
-  reader.onload = (ev)=>{
-    let wb;
-    try{ wb = XLSX.read(new Uint8Array(ev.target.result), { type:'array' }); }
-    catch(err){ actualIoStatus('That file does not look like a valid spreadsheet.', true); return; }
-
-    const entries = parseBankWorkbook(wb);
-    if(entries.length===0){
-      actualIoStatus('No transactions detected. This works best with a Date + Description + Amount (or Debit/Credit) export.', true);
+async function openAttachment(f){
+  try{
+    const blob = await fileBlob(f);
+    const name = f.name || 'attachment';
+    if(isNativeApp()){
+      const FS = nativePlugin('Filesystem'), Share = nativePlugin('Share');
+      if(!FS || !Share) return toast('Opening attachments needs the Filesystem and Share plugins in the app.');
+      const data = await new Promise((res, rej)=>{ const r = new FileReader(); r.onload = ()=> res(String(r.result).split(',')[1]); r.onerror = rej; r.readAsDataURL(blob); });
+      const written = await FS.writeFile({ path: safeFileName(name), data, directory:'CACHE' });
+      try{ await Share.share({ title:name, files:[written.uri] }); }catch(e){ /* closed the sheet */ }
       return;
     }
-    if(!state.categories.includes('UNSORTED')) state.categories.push('UNSORTED');
-    entries.forEach(en=> state.actuals.push({ id:newId(), category:'UNSORTED', item:en.desc, amount:en.amount }));
-    saveState(); render();
-    actualIoStatus(`Imported ${entries.length} transaction(s) as Unsorted — assign categories in the table below.`, false);
-  };
-  reader.readAsArrayBuffer(file);
-}
-
-/* ============================= INCOME ============================= */
-
-// Each earner has their own pay frequency, so a household can mix fortnightly and
-// monthly pay. Monthly income is a straight sum, with no averaging over a year:
-//   fortnightly pay x 2 (two pays a month) + monthly pay x 1.
-// The two "third pay" months a fortnightly earner gets each year aren't counted in
-// the monthly budget; they arrive as extra. The yearly total counts actual pays.
-// Each earner's pay is stored as that monthly figure (p.monthly), which everything
-// else in the app uses; the amount actually paid is derived back from it.
-const PAYS_PER_MONTH = { FORTNIGHTLY: 2, MONTHLY: 1 };
-const PAYS_PER_YEAR  = { FORTNIGHTLY: 26, MONTHLY: 12 };
-function earnerFreq(p){ return (p && PAYS_PER_MONTH[p.frequency]) ? p.frequency : 'FORTNIGHTLY'; }
-function earnerPayAmount(p){ return (Number(p.monthly)||0) / PAYS_PER_MONTH[earnerFreq(p)]; }
-function earnerYearly(p){ return earnerPayAmount(p) * PAYS_PER_YEAR[earnerFreq(p)]; }
-function totalYearlyIncome(){ return state.income.earners.reduce((s,p)=> s + earnerYearly(p), 0); }
-function anyFortnightlyEarner(){ return state.income.earners.some(p=> earnerFreq(p)==='FORTNIGHTLY'); }
-
-function renderIncome(root){
-  root.innerHTML = `
-    <h2>Income</h2>
-    <p class="lede">Add each person's pay and how often they're paid. The monthly figure is a straight sum: fortnightly pay counts as two pays a month, monthly pay as one.</p>
-
-    <div class="block-head" style="margin-top:8px;"><h3>Earners</h3></div>
-    <div class="earner-row head"><span>Name</span><span>Paid</span><span class="num">Amount per pay</span><span class="num pm">Per month</span><span></span></div>
-    <div id="earnerList"></div>
-    <button class="btn small ghost" id="addEarner" style="margin-top:10px;">+ Add earner</button>
-
-    <div class="income-summary">
-      <div class="mini-card"><div class="label">Monthly total</div><div class="value" id="incMonthly">$0</div></div>
-      <div class="mini-card"><div class="label">Yearly total</div><div class="value" id="incYearly">$0</div></div>
-    </div>
-    <p id="incNote" style="font-size:12.5px; color:var(--ink-soft); margin:10px 0 0; max-width:62ch;"></p>
-  `;
-
-  const list = document.getElementById('earnerList');
-  state.income.earners.forEach(p=>{
-    const f = earnerFreq(p);
-    const row = document.createElement('div');
-    row.className = 'earner-row';
-    row.innerHTML = `
-      <input type="text" value="${escapeHtml(p.name)}" data-id="${p.id}" data-field="name" placeholder="Name" aria-label="Name">
-      <select data-id="${p.id}" data-field="frequency" aria-label="How often ${escapeHtml(p.name)} is paid">
-        <option value="FORTNIGHTLY" ${f==='FORTNIGHTLY'?'selected':''}>Fortnightly</option>
-        <option value="MONTHLY" ${f==='MONTHLY'?'selected':''}>Monthly</option>
-      </select>
-      <input type="text" inputmode="decimal" value="${earnerPayAmount(p).toFixed(2)}" data-id="${p.id}" data-field="amount" aria-label="Amount per pay">
-      <span class="num pm">${fmt(Number(p.monthly)||0)}</span>
-      <button class="icon-btn" data-del="${p.id}" title="Remove">✕</button>
-    `;
-    list.appendChild(row);
-  });
-  if(state.income.earners.length===0) list.innerHTML = '<div class="empty">No earners added yet.</div>';
-
-  list.querySelectorAll('input,select').forEach(el=>{
-    el.addEventListener('change', (ev)=>{
-      const id = ev.target.dataset.id, field = ev.target.dataset.field;
-      const p = state.income.earners.find(x=>x.id===id);
-      if(!p) return;
-      if(field==='name') p.name = ev.target.value;
-      else if(field==='frequency'){
-        // Keep the amount per pay the same and change how often it arrives,
-        // e.g. $3,000 fortnightly -> $3,000 monthly.
-        const pay = earnerPayAmount(p);
-        p.frequency = ev.target.value;
-        p.monthly = pay * PAYS_PER_MONTH[earnerFreq(p)];
-      } else {
-        const val = Math.max(0, parseFloat(ev.target.value)||0);
-        p.monthly = val * PAYS_PER_MONTH[earnerFreq(p)];
-      }
-      saveState(); render();
-    });
-  });
-  list.querySelectorAll('[data-del]').forEach(btn=>{
-    btn.addEventListener('click', ()=>{
-      state.income.earners = state.income.earners.filter(x=>x.id!==btn.dataset.del);
-      syncDeleteRow('earners', btn.dataset.del);
-      saveState(); render();
-    });
-  });
-
-  document.getElementById('addEarner').addEventListener('click', ()=>{
-    state.income.earners.push({ id:newId(), name:'New earner', monthly:0, frequency:'FORTNIGHTLY' });
-    saveState(); render();
-  });
-
-  const monthly = totalMonthlyIncome(), yearly = totalYearlyIncome();
-  document.getElementById('incMonthly').textContent = fmt(monthly);
-  document.getElementById('incYearly').textContent = fmt(yearly);
-  const extra = yearly - monthly*12;
-  document.getElementById('incNote').textContent = extra > 0.005
-    ? `The yearly total is ${fmt(extra)} more than 12 × the monthly total. That's the two extra fortnightly pays each year (months with three pays), which aren't counted in the monthly budget.`
-    : '';
-}
-
-/* ============================= SAVINGS ============================= */
-
-// A goal's split is stored as { personName: percent }. No stored split (or one that
-// doesn't mention anyone currently in the household) means "split evenly".
-function bucketSplit(b){
-  const users = state.users;
-  if(!users.length) return {};
-  const stored = b.split || {};
-  const custom = users.some(u=> stored[u] !== undefined);
-  const out = {};
-  users.forEach(u=>{ out[u] = custom ? (Number(stored[u])||0) : 100/users.length; });
-  return out;
-}
-function isCustomSplit(b){ return state.users.some(u=> b.split && b.split[u] !== undefined); }
-function savingsByPerson(){
-  const totals = {}; state.users.forEach(u=> totals[u]=0);
-  let unallocated = 0;
-  state.savings.buckets.forEach(b=>{
-    const split = bucketSplit(b);
-    let pctSum = 0;
-    state.users.forEach(u=>{ totals[u] += (Number(b.monthly)||0) * split[u] / 100; pctSum += split[u]; });
-    unallocated += (Number(b.monthly)||0) * Math.max(0, 100 - pctSum) / 100;
-  });
-  return { totals, unallocated };
-}
-function fmtPct(n){ return (Math.round(n*10)/10).toString(); }
-
-function splitRowHtml(b){
-  if(!state.users.length){
-    return `<div class="split-row"><span class="split-label">Split</span><span style="color:var(--ink-soft);">Add people in Settings to split this goal between them.</span></div>`;
+    const url = THUMBS[f.path] || URL.createObjectURL(blob);
+    const a = document.createElement('a'); a.href = url; a.target = '_blank'; a.rel = 'noopener';
+    if(!/^image\/|pdf/.test(blob.type || f.type || '')) a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+  }catch(e){
+    console.error(e);
+    toast('Couldn\'t open that attachment. Check your connection.');
   }
-  const split = bucketSplit(b);
-  const total = state.users.reduce((s,u)=> s + split[u], 0);
-  const people = state.users.map((u,i)=> `
-    <span class="split-person">
-      <span class="dot" style="background:${colorForPerson(u,i)}"></span>
-      <span>${escapeHtml(u)}</span>
-      <input class="split-pct" type="text" inputmode="decimal" value="${fmtPct(split[u])}" data-id="${escapeHtml(b.id)}" data-person="${escapeHtml(u)}" aria-label="${escapeHtml(u)} share in percent">%
-      <span class="amt">${fmt((Number(b.monthly)||0) * split[u] / 100)}/mo</span>
-    </span>`).join('');
-  const warn = Math.abs(total-100) > 0.05 ? `<span class="split-warn">Adds up to ${fmtPct(total)}%, not 100%</span>` : '';
-  const even = isCustomSplit(b) ? `<button class="split-even" data-split-even="${escapeHtml(b.id)}">Split evenly</button>` : '';
-  return `<div class="split-row"><span class="split-label">Split</span>${people}${warn}${even}</div>`;
 }
 
-function renderSavings(root){
-  const totalMonthly = totalMonthlySavings();
-  const left = leftover();
-  root.innerHTML = `
-    <h2>Savings</h2>
-    <p class="lede">Set a target and a monthly contribution for each savings goal. The forecast tab projects how long each will take to fill.</p>
-
-    <div id="bucketList"></div>
-    <button class="btn small ghost" id="addBucket">+ Add savings goal</button>
-
-    <div id="savingsByPerson"></div>
-
-    <div class="income-summary" style="margin-top:26px;">
-      <div class="mini-card"><div class="label">Total monthly savings</div><div class="value">${fmt(totalMonthly)}</div></div>
-      <div class="mini-card"><div class="label">Income after bills</div><div class="value">${fmt(totalMonthlyIncome()-totalMonthlyExpenses())}</div></div>
-      <div class="mini-card"><div class="label">Left over after savings</div>
-        <div class="value" style="color:${left<0? resolveVar('var(--warn)') : resolveVar('var(--good)')}">${fmt(left)}</div>
-      </div>
-    </div>
-  `;
-
-  const list = document.getElementById('bucketList');
-  state.savings.buckets.forEach(b=>{
-    const progressPct = b.target>0 ? Math.min(100, (b.start/b.target)*100) : 0;
-    const div = document.createElement('div');
-    div.className = 'bucket';
-    div.innerHTML = `
-      <div class="bucket-top">
-        <div class="field"><label>Goal name</label><input type="text" value="${escapeHtml(b.name)}" data-id="${b.id}" data-field="name"></div>
-        <div class="field"><label>Target ($)</label><input type="text" inputmode="decimal" step="1" value="${b.target}" data-id="${b.id}" data-field="target"></div>
-        <div class="field"><label>Monthly contribution ($)</label><input type="text" inputmode="decimal" step="1" value="${b.monthly}" data-id="${b.id}" data-field="monthly"></div>
-        <button class="icon-btn" data-del="${b.id}" title="Remove">✕</button>
-      </div>
-      <div class="progress-track"><div class="progress-fill" style="width:${progressPct}%; background:${colorFor('__savings__') , resolveVar('var(--savings)')}"></div></div>
-      <div class="bucket-foot">
-        <span>${fmt(b.start)} saved of ${fmt(b.target)}</span>
-        <span>${b.monthly>0 && b.target>b.start ? Math.ceil((b.target-b.start)/b.monthly) + ' months to go' : (b.target<=b.start ? 'Goal reached' : 'No contribution set')}</span>
-      </div>
-      ${splitRowHtml(b)}
-    `;
-    list.appendChild(div);
+/* ---------- Widgets (iPhone, iPad and Mac app) ---------- */
+function syncWidgets(){
+  if(!window.MMWidgets || !MMWidgets.available() || !ledgerLoaded) return;
+  try{
+    const mon = TODAY.slice(0,7);
+    const acts = S.actuals.filter(a=> (a.date||'').startsWith(mon));
+    const spent = sum(acts, a=> a.a), budget = sum(S.bills, moB);
+    const at = {}; acts.forEach(a=> at[a.c] = (at[a.c]||0) + a.a);
+    const bud = catTotals();
+    const counts = {}; S.actuals.forEach(a=> counts[a.c] = (counts[a.c]||0) + 1);
+    const cats = allCats().sort((a,b)=> (counts[b]||0) - (counts[a]||0));
+    MMWidgets.sync(MMWidgets.buildSnapshot({
+      spent, budget, leftOver: T().left, currency:'AUD',
+      categories: cats.slice(0,8).map(c=> ({ name:cn(c), color:catColor(c) })),
+      favourites: S.favs.map(f=> ({ id:f.id, item:f.item, amount:f.a, category:f.c, color:catColor(f.c) })),
+      recent: [...S.actuals].sort((a,b)=> (b.date||'').localeCompare(a.date||'')).slice(0,5).map(a=> ({ item:a.item, amount:a.a, category:cn(a.c), color:catColor(a.c) })),
+      byCategory: cats.slice(0,6).map(c=> ({ name:cn(c), color:catColor(c), spent:at[c]||0, budget:bud[c]||0 }))
+    }));
+  }catch(e){ console.warn('Widget update skipped', e); }
+}
+// Favourites tapped on a widget with no signal are added once the app opens.
+async function addPendingWidgetEntries(){
+  if(!window.MMWidgets || !MMWidgets.available()) return;
+  const items = await MMWidgets.takePending();
+  if(!items.length) return;
+  items.forEach(it=>{
+    const d = it.at ? new Date(it.at) : new Date();
+    const c = normCat(it.category) || 'EXPENSES';
+    if(!CATS[c]) CATS[c] = defaultCatColor(c);
+    S.actuals.push({ id:newId(), c, item:String(it.item||'Favourite'), a:round2(it.amount), date:ymd(isNaN(d) ? new Date() : d), loc:'', tags:[], files:[] });
   });
-  if(state.savings.buckets.length===0) list.innerHTML = '<div class="empty">No savings goals yet.</div>';
+  render();
+  toast(`Added ${plural(items.length,'favourite')} logged from a widget while offline.`);
+}
+/* ============================= RECEIPTS: read on the device ============================= */
+// In the iPhone, iPad and Mac app, ReceiptReaderPlugin.swift reads the text with Apple's
+// on-device text recognition (and, on iPhone and iPad, opens the document scanner).
+// Nothing is sent anywhere to be read. On the website, a receipt is attached but not read.
+function receiptPlugin(){ return isNativeApp() ? nativePlugin('ReceiptReader') : null; }
+async function checkReceiptSupport(){
+  const R = receiptPlugin();
+  if(!R){ S.canScan = false; S.canRead = false; return; }
+  try{ const r = await R.isAvailable(); S.canScan = !!r.scan; S.canRead = !!r.read; }
+  catch(e){ S.canScan = false; S.canRead = false; }
+}
+function blobToBase64(blob){
+  return new Promise((res, rej)=>{ const r = new FileReader(); r.onload = ()=> res(String(r.result).split(',')[1] || ''); r.onerror = rej; r.readAsDataURL(blob); });
+}
+function base64ToBlob(b64, type){
+  const bin = atob(b64), u = new Uint8Array(bin.length);
+  for(let i=0;i<bin.length;i++) u[i] = bin.charCodeAt(i);
+  return new Blob([u], { type });
+}
 
-  list.querySelectorAll('input.split-pct').forEach(el=>{
-    el.addEventListener('change', ()=>{
-      const b = state.savings.buckets.find(x=> x.id===el.dataset.id);
-      if(!b) return;
-      const split = bucketSplit(b);
-      const person = el.dataset.person;
-      const v = Math.max(0, Math.min(100, parseFloat(el.value)||0));
-      split[person] = v;
-      // With two people, keep the pair adding up to 100% automatically.
-      if(state.users.length===2){
-        const other = state.users.find(u=> u!==person);
-        split[other] = 100 - v;
-      }
-      b.split = split;
-      saveState(); render();
-    });
+// Pulls the total, the shop's name and the date out of a receipt's text.
+function parseReceipt(text){
+  const lines = String(text||'').split(/\r?\n/).map(l=> l.replace(/\s+/g,' ').trim()).filter(Boolean);
+  const moneyIn = l=> (l.match(/-?\$?\s?\d{1,3}(?:,\d{3})*\.\d{2}\b/g) || []).map(x=> parseFloat(x.replace(/[$,\s]/g,''))).filter(v=> v > 0 && v < 100000);
+  // Lines that carry a figure but aren't what was paid.
+  const SKIP = /sub\s?-?total|savings|you saved|change|rounding|discount|points|cash out|tendered|\bcash\b/;
+  let amount = null, best = -1;
+  lines.forEach((l, i)=>{
+    const low = l.toLowerCase();
+    if(SKIP.test(low)) return;
+    if(/gst|tax\b/.test(low) && !/\btotal\b/.test(low)) return;
+    let w = 0;
+    if(/\b(grand )?total\b/.test(low)) w = 5;
+    if(/amount (due|paid)|balance due|total due|to pay|eftpos|visa|mastercard|amex|card|paid/.test(low)) w = Math.max(w, 3);
+    if(!w) return;
+    // The figure is often on the same line, sometimes on the next one.
+    const vals = moneyIn(l).length ? moneyIn(l) : (lines[i+1] ? moneyIn(lines[i+1]) : []);
+    if(!vals.length) return;
+    const v = Math.max(...vals);
+    if(w > best || (w === best && v > amount)){ best = w; amount = v; }
   });
-  list.querySelectorAll('[data-split-even]').forEach(btn=>{
-    btn.addEventListener('click', ()=>{
-      const b = state.savings.buckets.find(x=> x.id===btn.dataset.splitEven);
-      if(!b) return;
-      b.split = {};
-      saveState(); render();
-    });
-  });
+  if(amount === null){ const all = lines.filter(l=> !SKIP.test(l.toLowerCase())).flatMap(moneyIn); if(all.length) amount = Math.max(...all); }
 
-  const byPerson = document.getElementById('savingsByPerson');
-  if(state.users.length && state.savings.buckets.length){
-    const { totals, unallocated } = savingsByPerson();
-    byPerson.innerHTML = `
-      <div class="block-head" style="margin-top:26px;"><h3>Monthly savings by person</h3></div>
-      <div class="income-summary" style="margin-top:0;">
-        ${state.users.map((u,i)=> `<div class="mini-card"><div class="label">${escapeHtml(u)}</div><div class="value">${fmt(totals[u])}</div></div>`).join('')}
-        ${unallocated > 0.004 ? `<div class="mini-card"><div class="label">Not allocated</div><div class="value" style="color:var(--warn)">${fmt(unallocated)}</div></div>` : ''}
-      </div>`;
+  let merchant = '';
+  for(const l of lines.slice(0, 8)){
+    const low = l.toLowerCase();
+    if(/tax invoice|receipt|invoice|abn|acn|phone|tel\b|ph:|www\.|http|@|\d{2}[\/\-.]\d{2}/.test(low)) continue;
+    const letters = (l.match(/[A-Za-z]/g) || []).length;
+    if(letters >= 3 && letters / l.length > 0.5){ merchant = l.replace(/[^A-Za-z0-9&'.\- ]/g,'').trim(); break; }
   }
+  if(merchant && merchant === merchant.toUpperCase()) merchant = titleCase(merchant);
 
-  list.querySelectorAll('input:not(.split-pct)').forEach(el=>{
-    el.addEventListener('change', (ev)=>{
-      const id = ev.target.dataset.id, field = ev.target.dataset.field;
-      const b = state.savings.buckets.find(x=>x.id===id);
-      if(!b) return;
-      b[field] = field==='name' ? ev.target.value : (parseFloat(ev.target.value)||0);
-      saveState(); render();
-    });
-  });
-  list.querySelectorAll('[data-del]').forEach(btn=>{
-    btn.addEventListener('click', ()=>{
-      state.savings.buckets = state.savings.buckets.filter(x=>x.id!==btn.dataset.del);
-      syncDeleteRow('savings_buckets', btn.dataset.del);
-      saveState(); render();
-    });
-  });
-  document.getElementById('addBucket').addEventListener('click', ()=>{
-    state.savings.buckets.push({ id:newId(), name:'New goal', target:1000, start:0, monthly:50 });
-    saveState(); render();
-  });
+  let date = '';
+  for(const l of lines){
+    const m = l.match(/\b(\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{2,4}|\d{4}-\d{2}-\d{2}|\d{1,2}\s+[A-Za-z]{3,9}\.?\s+\d{2,4})\b/);
+    if(m){ const d = cellDate(m[1]); if(d && d <= TODAY){ date = d; break; } }
+  }
+  return { amount, merchant: merchant.slice(0,80), date };
 }
-
-/* ============================= FORECAST ============================= */
-
-function runForecast(){
-  const months = state.forecast.months;
-  const incGrowthMonthly = Math.pow(1 + state.forecast.incomeGrowth/100, 1/12);
-  const expInflMonthly = Math.pow(1 + state.forecast.expenseInflation/100, 1/12);
-
-  let income = totalMonthlyIncome();
-  let expenses = totalMonthlyExpenses();
-  const bucketState = state.savings.buckets.map(b=> ({...b, balance: b.start}));
-
-  const points = [];
-  let cashBuffer = 0;
-  for(let m=0; m<=months; m++){
-    if(m>0){
-      income *= incGrowthMonthly;
-      expenses *= expInflMonthly;
-      let remaining = income - expenses;
-      bucketState.forEach(b=>{
-        if(b.balance < b.target){
-          const room = b.target - b.balance;
-          const contrib = Math.min(b.monthly, Math.max(room,0));
-          b.balance += contrib;
-          remaining -= contrib;
-        }
-      });
-      cashBuffer += remaining;
+function fillFromReceipt(text){
+  const q = S.qa, r = parseReceipt(text);
+  if(r.amount) q.a = String(Math.round(r.amount*100)/100);
+  if(r.merchant){
+    q.item = r.merchant;
+    // Same shop as before? Use the category it went in last time.
+    const prev = [...S.actuals].reverse().find(a=> a.item && a.item.toLowerCase() === r.merchant.toLowerCase());
+    if(prev && CATS[prev.c]) q.c = prev.c;
+  }
+  q.date = r.date || TODAY;
+  q.note = r.amount ? `Filled in from the receipt${r.date && r.date !== TODAY ? ', dated ' + fmtDate(r.date) : ''}. Check the details, then Add.`
+                    : 'Couldn\'t find a total on that receipt. Type the cost; the receipt will still be attached.';
+}
+async function readReceipt(file){
+  const q = S.qa;
+  q.files = [{ name:file.name || 'Receipt', type:file.type, file, url:/^image\//.test(file.type) ? URL.createObjectURL(file) : '' }];
+  const R = receiptPlugin();
+  if(!R || !S.canRead){
+    q.note = 'Receipt reading works in the iPhone, iPad and Mac app. Type the cost and description; the receipt will be attached.';
+    return render();
+  }
+  q.reading = true; q.note = ''; render();
+  try{
+    const r = await R.read({ data: await blobToBase64(file), mimeType: file.type || '' });
+    fillFromReceipt(r && r.text);
+  }catch(e){
+    console.warn('Receipt reading failed', e);
+    q.note = 'Couldn\'t read that receipt. Type the cost and description; it\'ll still be attached.';
+  }
+  q.reading = false; render();
+  const el = $('qa-a'); if(el && !q.a) el.focus();
+}
+async function scanReceipt(){
+  const R = receiptPlugin(), q = S.qa;
+  if(S.view !== 'spend') go('spend');
+  if(!R || !S.canScan){ const f = $('qa-scan'); if(f) f.click(); return; }
+  q.reading = true; q.note = ''; render();
+  try{
+    const r = await R.scan();
+    if(r && !r.cancelled){
+      const blob = base64ToBlob(r.image || '', 'image/jpeg');
+      q.files = r.image ? [{ name:'Receipt ' + TODAY + '.jpg', type:'image/jpeg', file:blob, url:URL.createObjectURL(blob) }] : [];
+      fillFromReceipt(r.text);
     }
-    const totalSavingsBalance = bucketState.reduce((s,b)=> s+b.balance, 0);
-    points.push({ month:m, income, expenses, savingsBalance: totalSavingsBalance, buffer: cashBuffer });
+  }catch(e){
+    console.warn('Scanning failed', e);
+    q.note = 'The scanner couldn\'t open. Use "Read a photo or PDF" instead, or type the details.';
   }
-  return { points, bucketState };
+  q.reading = false; render();
 }
-
-function renderForecast(root){
-  root.innerHTML = `
-    <h2>Forecast</h2>
-    <p class="lede">Project the next few years forward using current income, expenses and savings contributions, with optional yearly growth and inflation assumptions.</p>
-
-    <div class="forecast-controls">
-      <div class="fc-field">
-        <label>Time horizon</label>
-        <input type="range" id="fcMonths" min="3" max="60" value="${state.forecast.months}">
-        <div class="fc-val" id="fcMonthsVal">${state.forecast.months} months</div>
-      </div>
-      <div class="fc-field">
-        <label>Annual income growth</label>
-        <input type="text" inputmode="decimal" id="fcIncomeGrowth" step="0.5" value="${state.forecast.incomeGrowth}">
-        <div class="fc-val">% per year</div>
-      </div>
-      <div class="fc-field">
-        <label>Annual expense inflation</label>
-        <input type="text" inputmode="decimal" id="fcInflation" step="0.5" value="${state.forecast.expenseInflation}">
-        <div class="fc-val">% per year</div>
-      </div>
-    </div>
-
-    <div class="block-head"><h3>Combined savings balance</h3><span class="hint" id="fcEndNote"></span></div>
-    <div class="chart-wrap" id="lineChart"></div>
-
-    <div class="block-head" style="margin-top:26px;"><h3>Monthly cash flow</h3><span class="hint">Income vs. expenses + savings contributions</span></div>
-    <div class="chart-wrap" id="flowChart"></div>
-
-    <div class="block-head" style="margin-top:26px;"><h3>Goal ETAs at this pace</h3></div>
-    <table class="top-items" id="etaTable"></table>
-  `;
-
-  const monthsInput = document.getElementById('fcMonths');
-  monthsInput.addEventListener('input', ()=>{
-    state.forecast.months = parseInt(monthsInput.value);
-    document.getElementById('fcMonthsVal').textContent = state.forecast.months + ' months';
-    saveState();
-    updateForecastCharts();
-  });
-  document.getElementById('fcIncomeGrowth').addEventListener('change', (e)=>{
-    state.forecast.incomeGrowth = parseFloat(e.target.value)||0;
-    saveState(); updateForecastCharts();
-  });
-  document.getElementById('fcInflation').addEventListener('change', (e)=>{
-    state.forecast.expenseInflation = parseFloat(e.target.value)||0;
-    saveState(); updateForecastCharts();
-  });
-
-  updateForecastCharts();
-}
-
-function updateForecastCharts(){
-  const { points, bucketState } = runForecast();
-  const lineWrap = document.getElementById('lineChart');
-  lineWrap.innerHTML = '';
-  lineWrap.appendChild(lineChart(points));
-
-  const flowWrap = document.getElementById('flowChart');
-  flowWrap.innerHTML = '';
-  flowWrap.appendChild(flowChart(points));
-
-  const last = points[points.length-1];
-  document.getElementById('fcEndNote').textContent =
-    `Projected ${fmt(last.savingsBalance)} in savings + ${fmt(last.buffer)} spare cash after ${state.forecast.months} months`;
-
-  const etaTbl = document.getElementById('etaTable');
-  etaTbl.innerHTML = bucketState.map(b=>{
-    const done = b.balance >= b.target;
-    const monthsLeft = (!done && b.monthly>0) ? Math.ceil((b.target-b.balance)/b.monthly) : null;
-    return `<tr>
-      <td><span class="tag" style="background:${resolveVar('var(--savings)')}">${escapeHtml(b.name)}</span></td>
-      <td>${fmt(b.target)} target</td>
-      <td class="amt">${done ? 'Reached' : (monthsLeft!==null ? monthsLeft+' months' : 'No contribution')}</td>
-    </tr>`;
-  }).join('') || '<tr><td class="empty">No savings goals yet.</td></tr>';
-}
-
-function lineChart(points){
-  const ns='http://www.w3.org/2000/svg';
-  const w=760, h=200, padL=54, padB=26, padT=14, padR=14;
-  const svg = document.createElementNS(ns,'svg');
-  svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
-  svg.setAttribute('width','100%'); svg.setAttribute('height', h);
-
-  const maxVal = Math.max(...points.map(p=>p.savingsBalance), 1) * 1.1;
-  const plotW = w-padL-padR, plotH = h-padT-padB;
-
-  // gridlines
-  for(let i=0;i<=4;i++){
-    const y = padT + plotH - (i/4)*plotH;
-    const line = document.createElementNS(ns,'line');
-    line.setAttribute('x1',padL); line.setAttribute('x2',w-padR);
-    line.setAttribute('y1',y); line.setAttribute('y2',y);
-    line.setAttribute('stroke', resolveVar('var(--rule)'));
-    svg.appendChild(line);
-    const label = document.createElementNS(ns,'text');
-    label.setAttribute('x',padL-8); label.setAttribute('y',y+4); label.setAttribute('text-anchor','end');
-    label.setAttribute('font-size','10.5'); label.setAttribute('fill', resolveVar('var(--ink-soft)'));
-    label.textContent = fmt((maxVal*i/4), 0);
-    svg.appendChild(label);
-  }
-
-  const xFor = (i)=> padL + (points.length<=1? 0 : (i/(points.length-1))*plotW);
-  const yFor = (v)=> padT + plotH - (v/maxVal)*plotH;
-
-  let d = '';
-  points.forEach((p,i)=>{ d += (i===0?'M':'L') + xFor(i).toFixed(1) + ',' + yFor(p.savingsBalance).toFixed(1) + ' '; });
-  const areaD = d + `L${xFor(points.length-1).toFixed(1)},${padT+plotH} L${padL},${padT+plotH} Z`;
-
-  const area = document.createElementNS(ns,'path');
-  area.setAttribute('d', areaD);
-  area.setAttribute('fill', resolveVar('var(--brand-tint)'));
-  svg.appendChild(area);
-
-  const path = document.createElementNS(ns,'path');
-  path.setAttribute('d', d);
-  path.setAttribute('fill','none');
-  path.setAttribute('stroke', resolveVar('var(--savings)'));
-  path.setAttribute('stroke-width','2.5');
-  svg.appendChild(path);
-
-  // x-axis labels (every ~1/4)
-  const step = Math.max(1, Math.round(points.length/6));
-  points.forEach((p,i)=>{
-    if(i % step === 0 || i===points.length-1){
-      const t = document.createElementNS(ns,'text');
-      t.setAttribute('x', xFor(i)); t.setAttribute('y', h-6); t.setAttribute('text-anchor','middle');
-      t.setAttribute('font-size','10'); t.setAttribute('fill', resolveVar('var(--ink-soft)'));
-      t.textContent = 'M'+p.month;
-      svg.appendChild(t);
-    }
-  });
-  return svg;
-}
-
-function flowChart(points){
-  const ns='http://www.w3.org/2000/svg';
-  const w=760, h=180, padL=54, padB=26, padT=14, padR=14;
-  const svg = document.createElementNS(ns,'svg');
-  svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
-  svg.setAttribute('width','100%'); svg.setAttribute('height', h);
-
-  const sample = points.filter((p,i)=> i>0 && (i % Math.max(1,Math.round(points.length/14)) === 0 || i===points.length-1));
-  const plotW = w-padL-padR, plotH = h-padT-padB;
-  const outgo = sample.map(p=> p.expenses + (state.savings.buckets.reduce((s,b)=>s+b.monthly,0)));
-  const maxVal = Math.max(...sample.map(p=>p.income), ...outgo, 1) * 1.15;
-
-  for(let i=0;i<=3;i++){
-    const y = padT + plotH - (i/3)*plotH;
-    const line = document.createElementNS(ns,'line');
-    line.setAttribute('x1',padL); line.setAttribute('x2',w-padR); line.setAttribute('y1',y); line.setAttribute('y2',y);
-    line.setAttribute('stroke', resolveVar('var(--rule)'));
-    svg.appendChild(line);
-  }
-
-  const bandW = plotW/sample.length;
-  sample.forEach((p,i)=>{
-    const x = padL + i*bandW + bandW*0.15;
-    const bw = bandW*0.32;
-    const incH = (p.income/maxVal)*plotH;
-    const outH = ((p.expenses + state.savings.buckets.reduce((s,b)=>s+b.monthly,0))/maxVal)*plotH;
-    const r1 = document.createElementNS(ns,'rect');
-    r1.setAttribute('x',x); r1.setAttribute('y', padT+plotH-incH); r1.setAttribute('width',bw); r1.setAttribute('height',incH);
-    r1.setAttribute('fill', resolveVar('var(--brand)'));
-    svg.appendChild(r1);
-    const r2 = document.createElementNS(ns,'rect');
-    r2.setAttribute('x',x+bw+3); r2.setAttribute('y', padT+plotH-outH); r2.setAttribute('width',bw); r2.setAttribute('height',outH);
-    r2.setAttribute('fill', resolveVar('var(--cat-loans)'));
-    svg.appendChild(r2);
-    const t = document.createElementNS(ns,'text');
-    t.setAttribute('x', x+bw); t.setAttribute('y', h-6); t.setAttribute('text-anchor','middle');
-    t.setAttribute('font-size','10'); t.setAttribute('fill', resolveVar('var(--ink-soft)'));
-    t.textContent = 'M'+p.month;
-    svg.appendChild(t);
-  });
-
-  // legend
-  const leg = document.createElementNS(ns,'g');
-  leg.innerHTML = `
-    <rect x="${padL}" y="0" width="9" height="9" fill="${resolveVar('var(--brand)')}"></rect>
-    <text x="${padL+13}" y="8.5" font-size="10.5" fill="${resolveVar('var(--ink-soft)')}">Income</text>
-    <rect x="${padL+70}" y="0" width="9" height="9" fill="${resolveVar('var(--cat-loans)')}"></rect>
-    <text x="${padL+83}" y="8.5" font-size="10.5" fill="${resolveVar('var(--ink-soft)')}">Expenses + savings</text>
-  `;
-  svg.appendChild(leg);
-  return svg;
-}
-
-/* ============================= IMPORT / EXPORT ============================= */
-
-function ioStatus(msg, isError){
-  const el = document.getElementById('ioStatus');
-  if(!el) return;
-  el.textContent = msg;
-  el.className = 'io-status show ' + (isError ? 'err' : 'ok');
-}
+/* ============================= IMPORT / EXPORT (Excel) ============================= */
+const EXPORT_COPY = { cols:(ws,w)=>{ ws['!cols'] = w.map(n=> ({ wch:n })); return ws; } };
+// Text that starts with = + - @ (or a tab) would run as a formula when the file is opened
+// in Excel or Numbers. It's written with a leading apostrophe so it stays plain text.
+const safeCell = v => (typeof v === 'string' && /^[=+\-@\t\r]/.test(v)) ? "'" + v : v;
+const safeRows = rows => rows.map(r=> r.map(safeCell));
+const fmtPct1 = n => (Math.round((Number(n)||0)*10)/10).toString();
+function noXlsx(){ toast('The Excel library didn\'t load. Check your connection and reload.'); }
 
 function buildWorkbook(includeData){
-  const wb = XLSX.utils.book_new();
-
-  const expRows = [['Category','Item','Who','Frequency (Monthly/Yearly)','Amount']];
-  if(includeData){
-    state.expenses.forEach(e=> expRows.push([titleCase(e.category), e.item, e.person||'All', titleCase(e.frequency), Number(e.amount)||0]));
-  } else {
-    expRows.push(['Bills','Example: Electricity — delete this row','All','Monthly',150]);
-    for(let i=0;i<16;i++) expRows.push(['','','','','']);
-  }
-  const expSheet = XLSX.utils.aoa_to_sheet(expRows);
-  expSheet['!cols'] = [{wch:18},{wch:28},{wch:12},{wch:24},{wch:12}];
-  XLSX.utils.book_append_sheet(wb, expSheet, 'Expenses');
-
-  const incRows = [['Name','Pay Frequency (Fortnightly/Monthly)','Amount']];
-  if(includeData){
-    state.income.earners.forEach(p=>{
-      incRows.push([p.name, titleCase(earnerFreq(p)), Number(earnerPayAmount(p).toFixed(2))]);
-    });
-  } else {
-    incRows.push(['Example: Alex — delete this row','Fortnightly',2400]);
-    for(let i=0;i<6;i++) incRows.push(['','','']);
-  }
-  const incSheet = XLSX.utils.aoa_to_sheet(incRows);
-  incSheet['!cols'] = [{wch:24},{wch:28},{wch:12}];
-  XLSX.utils.book_append_sheet(wb, incSheet, 'Income');
-
-  const savRows = [['Goal Name','Target','Starting Balance','Monthly Contribution']];
-  if(includeData){
-    state.savings.buckets.forEach(b=> savRows.push([b.name, Number(b.target)||0, Number(b.start)||0, Number(b.monthly)||0]));
-  } else {
-    savRows.push(['Example: Emergency fund — delete this row',10000,0,300]);
-    for(let i=0;i<6;i++) savRows.push(['','','','']);
-  }
-  const savSheet = XLSX.utils.aoa_to_sheet(savRows);
-  savSheet['!cols'] = [{wch:28},{wch:12},{wch:16},{wch:20}];
-  XLSX.utils.book_append_sheet(wb, savSheet, 'Savings');
-
-  const actRows = [['Category','Description','Amount']];
-  if(includeData){
-    state.actuals.forEach(a=> actRows.push([titleCase(a.category), a.item, Number(a.amount)||0]));
-  } else {
-    actRows.push(['Bills','Example: Electricity — delete this row',148]);
-    for(let i=0;i<16;i++) actRows.push(['','','']);
-  }
-  const actSheet = XLSX.utils.aoa_to_sheet(actRows);
-  actSheet['!cols'] = [{wch:18},{wch:34},{wch:12}];
-  XLSX.utils.book_append_sheet(wb, actSheet, 'Actuals');
-
+  const wb = XLSX.utils.book_new(), add = (rows, w, name)=> XLSX.utils.book_append_sheet(wb, EXPORT_COPY.cols(XLSX.utils.aoa_to_sheet(safeRows(rows)), w), name);
+  const exp = [['Category','Item','Who','Frequency (Monthly/Yearly)','Amount']];
+  if(includeData) S.bills.forEach(b=> exp.push([cn(b.c), b.n, b.p||'All', b.f==='yearly'?'Yearly':'Monthly', b.a]));
+  else { exp.push(['Bills','Example: Electricity — delete this row','All','Monthly',150]); for(let i=0;i<16;i++) exp.push(['','','','','']); }
+  add(exp, [18,28,12,24,12], 'Expenses');
+  const inc = [['Name','Pay Frequency (Fortnightly/Monthly)','Amount']];
+  if(includeData) S.earners.forEach(e=> inc.push([e.n, e.f==='fortnightly'?'Fortnightly':'Monthly', round2(e.pay)]));
+  else { inc.push(['Example: Alex — delete this row','Fortnightly',2400]); for(let i=0;i<6;i++) inc.push(['','','']); }
+  add(inc, [24,28,12], 'Income');
+  const sav = [['Goal Name','Target','Starting Balance','Monthly Contribution']];
+  if(includeData) S.buckets.forEach(b=> sav.push([b.n, b.target, b.start, b.m]));
+  else { sav.push(['Example: Emergency fund — delete this row',10000,0,300]); for(let i=0;i<6;i++) sav.push(['','','','']); }
+  add(sav, [28,12,16,20], 'Savings');
+  const act = [['Category','Description','Amount','Date','Location','Tags']];
+  if(includeData) [...S.actuals].sort((a,b)=> (a.date||'').localeCompare(b.date||'')).forEach(a=> act.push([cn(a.c), a.item, a.a, a.date||'', a.loc||'', (a.tags||[]).join(', ')]));
+  else { act.push(['Bills','Example: Electricity — delete this row',148,TODAY,'','']); for(let i=0;i<16;i++) act.push(['','','','','','']); }
+  add(act, [18,34,12,12,18,20], 'Actuals');
   return wb;
 }
 
-function exportWorkbook(includeData){
-  if(typeof XLSX === 'undefined'){
-    ioStatus('Could not load the Excel library — check your internet connection and try again.', true);
-    return;
+// Website: a normal download. App: web views can't download, so the file goes to the
+// app's temporary folder and the share sheet opens (Save to Files, AirDrop, Mail…).
+async function saveWorkbookFile(wb, filename){
+  if(!isNativeApp()){ XLSX.writeFile(wb, filename); return { ok:true, shared:false }; }
+  const FS = nativePlugin('Filesystem'), Share = nativePlugin('Share');
+  if(!FS || !Share) return { ok:false, message:'Exporting from the app needs the Filesystem and Share plugins. Use the website in the meantime.' };
+  try{
+    const data = XLSX.write(wb, { bookType:'xlsx', type:'base64' });
+    const written = await FS.writeFile({ path: filename, data, directory:'CACHE' });
+    try{ await Share.share({ title: filename, files: [written.uri], dialogTitle: 'Save or send ' + filename }); }
+    catch(e){ if(/cancel/i.test(String((e && (e.message || e.errorMessage)) || e))) return { ok:true, shared:true, cancelled:true }; throw e; }
+    return { ok:true, shared:true };
+  }catch(e){
+    console.error('Export failed', e);
+    return { ok:false, message:'Couldn\'t create the file: ' + ((e && e.message) || e) };
   }
-  const wb = buildWorkbook(includeData);
-  const filename = includeData ? 'household-ledger-data.xlsx' : 'household-ledger-template.xlsx';
-  XLSX.writeFile(wb, filename);
-  ioStatus(includeData ? 'Downloaded your current data as an Excel file.' : 'Downloaded a blank template — fill it in and import it back in.', false);
 }
-
-/* ---------- Custom, selectable export ---------- */
+async function exportWorkbook(includeData){
+  if(typeof XLSX === 'undefined') return noXlsx();
+  const r = await saveWorkbookFile(buildWorkbook(includeData), includeData ? 'household-ledger-data.xlsx' : 'household-ledger-template.xlsx');
+  if(!r.ok) return toast(r.message);
+  if(r.cancelled) return;
+  toast(r.shared ? 'Ready. Choose "Save to Files" to keep a copy.' : (includeData ? 'Downloaded your current data.' : 'Downloaded a blank template. Fill it in and import it back.'));
+}
 
 function defaultExportName(){
-  const name = (state.budgetName||'').trim() || 'Household Budget';
-  const monthYear = new Date().toLocaleString('en-US', { month:'long', year:'numeric' });
-  return `${name} - ${monthYear}`;
+  const name = (S.budgetName||'').trim() || 'Household Budget';
+  return `${name} - ${new Date().toLocaleString('en-AU', { month:'long', year:'numeric' })}`;
 }
-
-function exportableSets(){
-  return [
-    { key:'expenses',  label:'Expenses (budgeted)' },
-    { key:'actuals',   label:'Actual entries' },
-    { key:'income',    label:'Income' },
-    { key:'savings',   label:'Savings goals' },
-    { key:'scenarios', label:'Scenarios' },
-    { key:'categories',label:'Categories' },
-    { key:'people',    label:'People' }
-  ];
-}
-
-function sanitizeFilename(name){
-  return (name||'export').replace(/[\\/:*?"<>|]/g, '-').trim() || 'export';
-}
+function sanitizeFilename(name){ return (name||'export').replace(/[\\/:*?"<>|]/g, '-').trim().slice(0,100) || 'export'; }
+function splitText(b){ const sp = bucketSplit(b); return peopleNames().map(u=> `${u} ${fmtPct1(sp[u])}%`).join(' / '); }
 
 function buildCustomWorkbook(selected){
-  const wb = XLSX.utils.book_new();
-  const has = (k)=> selected.includes(k);
-
+  const wb = XLSX.utils.book_new(), has = k=> selected.includes(k), add = (rows, w, name)=> XLSX.utils.book_append_sheet(wb, EXPORT_COPY.cols(XLSX.utils.aoa_to_sheet(safeRows(rows)), w), name);
   if(has('expenses')){
-    // Account and Done are added at the end so the existing column positions (which
-    // the importer relies on) don't move.
-    const accName = id=>{ const a = state.accounts.find(x=> x.id===id); return a ? a.name : ''; };
+    // Account and Done sit at the end so the columns the importer reads don't move.
     const rows = [['ID','Category','Item','Who','Frequency','Amount','Monthly Equivalent','Account','Done']];
-    state.expenses.forEach(e=> rows.push([
-      e.id, titleCase(e.category), e.item, e.person, titleCase(e.frequency), Number(e.amount)||0, Number(monthlyOf(e).toFixed(2)), accName(e.account), e.actioned ? 'Yes' : 'No'
-    ]));
-    const sheet = XLSX.utils.aoa_to_sheet(rows);
-    sheet['!cols'] = [{wch:14},{wch:16},{wch:26},{wch:10},{wch:11},{wch:11},{wch:16},{wch:20},{wch:6}];
-    XLSX.utils.book_append_sheet(wb, sheet, 'Expenses');
+    S.bills.forEach(b=> rows.push([b.id, cn(b.c), b.n, b.p, b.f==='yearly'?'Yearly':'Monthly', b.a, round2(moB(b)), b.acc ? accName(b.acc) : '', b.done ? 'Yes' : 'No']));
+    add(rows, [14,16,26,10,11,11,16,20,6], 'Expenses');
   }
-
   if(has('actuals')){
-    const rows = [['ID','Category','Description','Amount']];
-    state.actuals.forEach(a=> rows.push([a.id, titleCase(a.category), a.item, Number(a.amount)||0]));
-    const sheet = XLSX.utils.aoa_to_sheet(rows);
-    sheet['!cols'] = [{wch:14},{wch:16},{wch:32},{wch:11}];
-    XLSX.utils.book_append_sheet(wb, sheet, 'Actuals');
+    const rows = [['ID','Category','Description','Amount','Date','Location','Tags','Attachments']];
+    [...S.actuals].sort((a,b)=> (a.date||'').localeCompare(b.date||'')).forEach(a=> rows.push([a.id, cn(a.c), a.item, a.a, a.date||'', a.loc||'', (a.tags||[]).join(', '), (a.files||[]).length]));
+    add(rows, [14,16,32,11,12,18,20,12], 'Actuals');
   }
-
   if(has('income')){
     const rows = [['ID','Name','Pay Frequency','Amount']];
-    state.income.earners.forEach(p=>{
-      rows.push([p.id, p.name, titleCase(earnerFreq(p)), Number(earnerPayAmount(p).toFixed(2))]);
-    });
-    const sheet = XLSX.utils.aoa_to_sheet(rows);
-    sheet['!cols'] = [{wch:14},{wch:20},{wch:16},{wch:11}];
-    XLSX.utils.book_append_sheet(wb, sheet, 'Income');
+    S.earners.forEach(e=> rows.push([e.id, e.n, e.f==='fortnightly'?'Fortnightly':'Monthly', round2(e.pay)]));
+    add(rows, [14,20,16,11], 'Income');
   }
-
   if(has('savings')){
     const rows = [['ID','Goal Name','Target','Starting Balance','Monthly Contribution','Split']];
-    state.savings.buckets.forEach(b=>{
-      const split = bucketSplit(b);
-      const splitText = state.users.map(u=> `${u} ${fmtPct(split[u])}%`).join(' / ');
-      rows.push([b.id, b.name, Number(b.target)||0, Number(b.start)||0, Number(b.monthly)||0, splitText]);
-    });
-    const sheet = XLSX.utils.aoa_to_sheet(rows);
-    sheet['!cols'] = [{wch:14},{wch:24},{wch:11},{wch:14},{wch:16},{wch:26}];
-    XLSX.utils.book_append_sheet(wb, sheet, 'Savings');
+    S.buckets.forEach(b=> rows.push([b.id, b.n, b.target, b.start, b.m, splitText(b)]));
+    add(rows, [14,24,11,14,16,26], 'Savings');
   }
-
   if(has('scenarios')){
     const rows = [['Scenario ID','Scenario Name','Item ID','Category','Item','Who','Frequency','Amount','Monthly Equivalent']];
-    state.scenarios.forEach(s=>{
-      s.expenses.forEach(e=> rows.push([
-        s.id, s.name, e.id, titleCase(e.category), e.item, e.person, titleCase(e.frequency), Number(e.amount)||0, Number(monthlyOf(e).toFixed(2))
-      ]));
-    });
-    const sheet = XLSX.utils.aoa_to_sheet(rows);
-    sheet['!cols'] = [{wch:14},{wch:18},{wch:14},{wch:16},{wch:24},{wch:10},{wch:11},{wch:11},{wch:16}];
-    XLSX.utils.book_append_sheet(wb, sheet, 'Scenarios');
-
-    const savRows = [['Scenario ID','Scenario Name','Goal ID','Goal','Target','Monthly Contribution','Split']];
-    state.scenarios.forEach(s=>{
-      (s.savings||[]).forEach(b=>{
-        const split = bucketSplit(b);
-        savRows.push([s.id, s.name, b.id, b.name, Number(b.target)||0, Number(b.monthly)||0, state.users.map(u=> `${u} ${fmtPct(split[u])}%`).join(' / ')]);
-      });
-    });
-    const savSheet = XLSX.utils.aoa_to_sheet(savRows);
-    savSheet['!cols'] = [{wch:14},{wch:18},{wch:14},{wch:22},{wch:11},{wch:18},{wch:26}];
-    XLSX.utils.book_append_sheet(wb, savSheet, 'Scenario Savings');
+    S.scenarios.forEach(s=> s.bills.forEach(b=> rows.push([s.id, s.name, b.id, cn(b.c), b.n, b.p, b.f==='yearly'?'Yearly':'Monthly', b.a, round2(moB(b))])));
+    add(rows, [14,18,14,16,24,10,11,11,16], 'Scenarios');
+    const sav = [['Scenario ID','Scenario Name','Goal ID','Goal','Target','Monthly Contribution','Split']];
+    S.scenarios.forEach(s=> s.buckets.forEach(b=> sav.push([s.id, s.name, b.id, b.n, b.target, b.m, splitText(b)])));
+    add(sav, [14,18,14,22,11,18,26], 'Scenario Savings');
   }
-
   if(has('categories')){
     const rows = [['Category','Color']];
-    allCategories().forEach(c=> rows.push([titleCase(c), rgbToHex(resolveVar(colorFor(c)))]));
-    const sheet = XLSX.utils.aoa_to_sheet(rows);
-    sheet['!cols'] = [{wch:20},{wch:10}];
-    XLSX.utils.book_append_sheet(wb, sheet, 'Categories');
+    Object.keys(CATS).forEach(c=> rows.push([cn(c), CATS[c]]));
+    add(rows, [20,10], 'Categories');
   }
-
   if(has('people')){
     const rows = [['Person','Color']];
-    state.users.forEach((u,i)=> rows.push([u, rgbToHex(colorForPerson(u,i))]));
-    const sheet = XLSX.utils.aoa_to_sheet(rows);
-    sheet['!cols'] = [{wch:20},{wch:10}];
-    XLSX.utils.book_append_sheet(wb, sheet, 'People');
+    S.people.forEach((p,i)=> rows.push([p.n, pColor(p,i)]));
+    add(rows, [20,10], 'People');
   }
-
   return wb;
 }
-
-function exportCustomWorkbook(selected, name){
-  const statusEl = 'customExportStatus';
-  function status(msg, isError){
-    const el = document.getElementById(statusEl);
-    if(!el) return;
-    el.textContent = msg;
-    el.className = 'io-status show ' + (isError ? 'err' : 'ok');
-  }
-  if(typeof XLSX === 'undefined'){
-    status('Could not load the Excel library — check your internet connection and try again.', true);
-    return;
-  }
-  if(!selected.length){
-    status('Pick at least one thing to include.', true);
-    return;
-  }
-  const wb = buildCustomWorkbook(selected);
-  XLSX.writeFile(wb, sanitizeFilename(name) + '.xlsx');
-  status(`Downloaded "${sanitizeFilename(name)}.xlsx" with ${selected.length} sheet${selected.length===1?'':'s'}.`, false);
+async function exportCustomWorkbook(selected, name){
+  if(typeof XLSX === 'undefined') return noXlsx();
+  if(!selected.length) return toast('Pick at least one thing to include.');
+  S.expName = name;
+  const wb = buildCustomWorkbook(selected), filename = sanitizeFilename(name) + '.xlsx';
+  const r = await saveWorkbookFile(wb, filename);
+  if(!r.ok) return toast(r.message);
+  if(r.cancelled) return;
+  const n = wb.SheetNames.length;
+  toast(r.shared ? `"${filename}" is ready (${plural(n,'sheet')}). Choose "Save to Files" to keep a copy.` : `Downloaded "${filename}" with ${plural(n,'sheet')}.`);
 }
 
-
-
-function isExampleRow(val){
-  return typeof val === 'string' && val.trim().toLowerCase().startsWith('example');
+const isExampleRow = v => typeof v === 'string' && v.trim().toLowerCase().startsWith('example');
+function sheetRows(wb, name){ const sh = wb.Sheets[name]; return sh ? XLSX.utils.sheet_to_json(sh, { header:1, defval:'' }).slice(1).map(r=> r.map(v=> (typeof v === 'string' && /^'[=+\-@\t\r]/.test(v)) ? v.slice(1) : v)) : []; }
+function sheetHeader(wb, name){ const sh = wb.Sheets[name]; return sh ? (XLSX.utils.sheet_to_json(sh, { header:1, defval:'' })[0] || []).map(h=> String(h||'').trim().toLowerCase()) : []; }
+const numOf = v => typeof v === 'number' ? v : parseFloat(String(v||'').replace(/[$,]/g,''));
+// A date cell from a spreadsheet or bank export, read as day/month/year (Australian order).
+function cellDate(v){
+  if(v === '' || v === null || v === undefined) return '';
+  if(v instanceof Date && !isNaN(v)) return ymd(v);
+  if(typeof v === 'number' && v > 20000 && v < 80000){ const d = new Date(Math.round((v - 25569) * 864e5)); return ymd(new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate())); }
+  const s = String(v).trim();
+  let m = /^(\d{4})[\/\-.](\d{1,2})[\/\-.](\d{1,2})/.exec(s);
+  if(m) return okDate(+m[1], +m[2], +m[3]);
+  m = /^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})/.exec(s);
+  if(m){ const y = +m[3] < 100 ? 2000 + +m[3] : +m[3]; return okDate(y, +m[2], +m[1]); }
+  m = /^(\d{1,2})\s+([A-Za-z]{3})[a-z]*\.?\s+(\d{2,4})/.exec(s);
+  if(m){ const mi = ['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'].indexOf(m[2].toLowerCase()); const y = +m[3] < 100 ? 2000 + +m[3] : +m[3]; if(mi >= 0) return okDate(y, mi+1, +m[1]); }
+  return '';
 }
-
-function sheetRows(wb, name){
-  const sheet = wb.Sheets[name];
-  if(!sheet) return [];
-  return XLSX.utils.sheet_to_json(sheet, { header:1, defval:'' }).slice(1);
-}
-function sheetHasIdColumn(wb, name){
-  const sheet = wb.Sheets[name];
-  if(!sheet) return false;
-  const header = XLSX.utils.sheet_to_json(sheet, { header:1, defval:'' })[0] || [];
-  return String(header[0]||'').trim().toLowerCase() === 'id';
+function okDate(y, mo, d){
+  if(!(y >= 2000 && y <= 2100 && mo >= 1 && mo <= 12 && d >= 1 && d <= 31)) return '';
+  const dt = new Date(y, mo-1, d);
+  return dt.getMonth() === mo-1 ? ymd(dt) : '';
 }
 
 function importWorkbook(file){
-  if(typeof XLSX === 'undefined'){
-    ioStatus('Could not load the Excel library — check your internet connection and try again.', true);
-    return;
-  }
+  if(typeof XLSX === 'undefined') return noXlsx();
   const reader = new FileReader();
-  reader.onerror = ()=> ioStatus('Could not read that file.', true);
-  reader.onload = (ev)=>{
+  reader.onerror = ()=> toast('Couldn\'t read that file.');
+  reader.onload = ev=>{
     let wb;
-    try{
-      wb = XLSX.read(new Uint8Array(ev.target.result), { type:'array' });
-    }catch(err){
-      ioStatus('That file does not look like a valid Excel workbook.', true);
-      return;
-    }
-
+    try{ wb = XLSX.read(new Uint8Array(ev.target.result), { type:'array' }); }
+    catch(e){ return toast('That doesn\'t look like an Excel workbook.'); }
     let added = 0, updated = 0;
+    const addCat = c=>{ if(!CATS[c]) CATS[c] = defaultCatColor(c); };
+    const addPerson = p=>{ if(p && p.toLowerCase() !== 'all' && !S.people.some(x=> x.n.toLowerCase() === p.toLowerCase())) S.people.push({ n:p, c:null }); };
 
-    const expHasId = sheetHasIdColumn(wb, 'Expenses');
-    sheetRows(wb, 'Expenses').forEach(row=>{
-      let idRaw, catRaw, itemRaw, whoRaw, freqRaw, amountRaw;
-      if(expHasId){ [idRaw, catRaw, itemRaw, whoRaw, freqRaw, amountRaw] = row; }
-      else { [catRaw, itemRaw, whoRaw, freqRaw, amountRaw] = row; }
-      if(isExampleRow(itemRaw) || (!catRaw && !itemRaw)) return;
-      if(!itemRaw) return;
-      const category = String(catRaw||'Unsorted').trim().toUpperCase();
-      const item = String(itemRaw).trim();
-      const person = String(whoRaw||'All').trim() || 'All';
-      const frequency = String(freqRaw||'Monthly').trim().toUpperCase().startsWith('YEAR') ? 'YEARLY' : 'MONTHLY';
-      const amount = parseFloat(amountRaw) || 0;
-
-      if(!state.categories.includes(category)) state.categories.push(category);
-      if(person.toLowerCase()!=='all' && !state.users.includes(person)) state.users.push(person);
-
-      // Prefer matching by the row's own ID (stable even if category/item text changed
-      // since export) over the old category+item composite match, which can't tell two
-      // genuinely different items with the same name/category apart.
-      const id = idRaw ? String(idRaw).trim() : '';
-      const existingById = id ? state.expenses.find(e=> e.id===id) : null;
-      const existing = existingById || state.expenses.find(e=>
-        (e.category||'').toUpperCase()===category && e.item.trim().toLowerCase()===item.toLowerCase());
-      if(existing){
-        if(existingById){ existing.category = category; existing.item = item; }
-        existing.person = person; existing.frequency = frequency; existing.amount = amount;
-        updated++;
-      } else {
-        state.expenses.push({ id: id || newId(), category, item, person, frequency, amount });
-        added++;
-      }
+    const eId = sheetHeader(wb,'Expenses')[0] === 'id';
+    sheetRows(wb,'Expenses').forEach(row=>{
+      const [idRaw, catRaw, itemRaw, whoRaw, freqRaw, amountRaw] = eId ? row : ['', ...row];
+      if(!itemRaw || isExampleRow(itemRaw)) return;
+      const c = normCat(catRaw) || 'UNSORTED', n = String(itemRaw).trim().slice(0,200), p = String(whoRaw||'All').trim() || 'All';
+      const f = String(freqRaw||'Monthly').trim().toUpperCase().startsWith('YEAR') ? 'yearly' : 'monthly', a = round2(numOf(amountRaw));
+      addCat(c); addPerson(p);
+      const id = String(idRaw||'').trim(), byId = id ? S.bills.find(b=> b.id === id) : null;
+      const ex = byId || S.bills.find(b=> b.c === c && b.n.trim().toLowerCase() === n.toLowerCase());
+      if(ex){ if(byId){ ex.c = c; ex.n = n; } ex.p = p; ex.f = f; ex.a = a; updated++; }
+      else { S.bills.push({ id: /^[0-9a-f-]{36}$/i.test(id) ? id : uid(), n, c, a, f, p, acc:'', done:false }); added++; }
     });
-
-    const incHasId = sheetHasIdColumn(wb, 'Income');
-    sheetRows(wb, 'Income').forEach(row=>{
-      let idRaw, nameRaw, freqRaw, amountRaw;
-      if(incHasId){ [idRaw, nameRaw, freqRaw, amountRaw] = row; }
-      else { [nameRaw, freqRaw, amountRaw] = row; }
-      if(isExampleRow(nameRaw) || !nameRaw) return;
-      const name = String(nameRaw).trim();
-      const freqU = String(freqRaw||'Monthly').trim().toUpperCase().startsWith('FORT') ? 'FORTNIGHTLY' : 'MONTHLY';
-      const amount = parseFloat(amountRaw) || 0;
-      const monthly = amount * PAYS_PER_MONTH[freqU];
-
-      const id = idRaw ? String(idRaw).trim() : '';
-      const existingById = id ? state.income.earners.find(p=> p.id===id) : null;
-      const existing = existingById || state.income.earners.find(p=> p.name.trim().toLowerCase()===name.toLowerCase());
-      if(existing){
-        if(existingById) existing.name = name;
-        existing.monthly = monthly; existing.frequency = freqU; updated++;
-      } else { state.income.earners.push({ id: id || newId(), name, monthly, frequency: freqU }); added++; }
+    const iId = sheetHeader(wb,'Income')[0] === 'id';
+    sheetRows(wb,'Income').forEach(row=>{
+      const [idRaw, nameRaw, freqRaw, amountRaw] = iId ? row : ['', ...row];
+      if(!nameRaw || isExampleRow(nameRaw)) return;
+      const n = String(nameRaw).trim().slice(0,60), f = String(freqRaw||'Monthly').trim().toUpperCase().startsWith('FORT') ? 'fortnightly' : 'monthly', pay = round2(numOf(amountRaw));
+      const id = String(idRaw||'').trim(), byId = id ? S.earners.find(e=> e.id === id) : null;
+      const ex = byId || S.earners.find(e=> e.n.trim().toLowerCase() === n.toLowerCase());
+      if(ex){ if(byId) ex.n = n; ex.f = f; ex.pay = pay; updated++; }
+      else { S.earners.push({ id: /^[0-9a-f-]{36}$/i.test(id) ? id : uid(), n, f, pay }); added++; }
     });
-
-    const savHasId = sheetHasIdColumn(wb, 'Savings');
-    sheetRows(wb, 'Savings').forEach(row=>{
-      let idRaw, nameRaw, targetRaw, startRaw, monthlyRaw;
-      if(savHasId){ [idRaw, nameRaw, targetRaw, startRaw, monthlyRaw] = row; }
-      else { [nameRaw, targetRaw, startRaw, monthlyRaw] = row; }
-      if(isExampleRow(nameRaw) || !nameRaw) return;
-      const name = String(nameRaw).trim();
-      const target = parseFloat(targetRaw) || 0;
-      const start = parseFloat(startRaw) || 0;
-      const monthly = parseFloat(monthlyRaw) || 0;
-
-      const id = idRaw ? String(idRaw).trim() : '';
-      const existingById = id ? state.savings.buckets.find(b=> b.id===id) : null;
-      const existing = existingById || state.savings.buckets.find(b=> b.name.trim().toLowerCase()===name.toLowerCase());
-      if(existing){
-        if(existingById) existing.name = name;
-        existing.target = target; existing.start = start; existing.monthly = monthly; updated++;
-      } else { state.savings.buckets.push({ id: id || newId(), name, target, start, monthly }); added++; }
+    const sId = sheetHeader(wb,'Savings')[0] === 'id';
+    sheetRows(wb,'Savings').forEach(row=>{
+      const [idRaw, nameRaw, targetRaw, startRaw, monthlyRaw] = sId ? row : ['', ...row];
+      if(!nameRaw || isExampleRow(nameRaw)) return;
+      const n = String(nameRaw).trim().slice(0,80), target = round2(numOf(targetRaw)), start = round2(numOf(startRaw)), m = round2(numOf(monthlyRaw));
+      const id = String(idRaw||'').trim(), byId = id ? S.buckets.find(b=> b.id === id) : null;
+      const ex = byId || S.buckets.find(b=> b.n.trim().toLowerCase() === n.toLowerCase());
+      if(ex){ if(byId) ex.n = n; ex.target = target; ex.start = start; ex.m = m; updated++; }
+      else { S.buckets.push({ id: /^[0-9a-f-]{36}$/i.test(id) ? id : uid(), n, target, start, m, split:{} }); added++; }
     });
-
-    const actHasId = sheetHasIdColumn(wb, 'Actuals');
-    sheetRows(wb, 'Actuals').forEach(row=>{
-      let idRaw, catRaw, itemRaw, amountRaw;
-      if(actHasId){ [idRaw, catRaw, itemRaw, amountRaw] = row; }
-      else { [catRaw, itemRaw, amountRaw] = row; }
-      if(isExampleRow(itemRaw) || !itemRaw) return;
-      const category = String(catRaw||'Unsorted').trim().toUpperCase();
-      const item = String(itemRaw).trim();
-      const amount = parseFloat(amountRaw) || 0;
-      if(!state.categories.includes(category)) state.categories.push(category);
-
-      const id = idRaw ? String(idRaw).trim() : '';
-      const existingById = id ? state.actuals.find(a=> a.id===id) : null;
-      const existing = existingById || state.actuals.find(a=>
-        (a.category||'').toUpperCase()===category && a.item.trim().toLowerCase()===item.toLowerCase());
-      if(existing){
-        if(existingById){ existing.category = category; existing.item = item; }
-        existing.amount = amount; updated++;
-      } else { state.actuals.push({ id: id || newId(), category, item, amount }); added++; }
+    const aId = sheetHeader(wb,'Actuals')[0] === 'id';
+    sheetRows(wb,'Actuals').forEach(row=>{
+      const [idRaw, catRaw, itemRaw, amountRaw, dateRaw, locRaw, tagsRaw] = aId ? row : ['', ...row];
+      if(!itemRaw || isExampleRow(itemRaw)) return;
+      const c = normCat(catRaw) || 'UNSORTED', item = String(itemRaw).trim().slice(0,200), a = round2(numOf(amountRaw));
+      const date = cellDate(dateRaw), loc = String(locRaw||'').trim().slice(0,120);
+      const tags = String(tagsRaw||'').split(/[,;]/).map(x=> x.trim().replace(/^#/,'').toLowerCase()).filter(Boolean).slice(0,20);
+      addCat(c);
+      const id = String(idRaw||'').trim(), byId = id ? S.actuals.find(x=> x.id === id) : null;
+      // Without an ID, the same category, description, amount and date is the same entry.
+      const ex = byId || S.actuals.find(x=> x.c === c && x.item.trim().toLowerCase() === item.toLowerCase() && Math.abs(x.a - a) < 0.005 && (!date || x.date === date));
+      if(ex){ if(byId){ ex.c = c; ex.item = item; } ex.a = a; if(date) ex.date = date; if(loc) ex.loc = loc; if(tags.length) ex.tags = tags; updated++; }
+      else { S.actuals.push({ id: /^[0-9a-f-]{36}$/i.test(id) ? id : uid(), c, item, a, date: date || TODAY, loc, tags, files:[] }); added++; }
     });
-
-    saveState();
     render();
-    ioStatus(`Import complete — ${added} new item${added===1?'':'s'} added, ${updated} existing item${updated===1?'':'s'} updated.`, false);
+    toast(`Import complete: ${plural(added,'new item')} added, ${plural(updated,'existing item')} updated.`);
   };
   reader.readAsArrayBuffer(file);
 }
 
-/* ============================= SCENARIOS ============================= */
-
-let scenarioSelectedId = null;
-
-function scenarioTotal(scenario){
-  return scenario.expenses.reduce((s,e)=> s + monthlyOf(e), 0);
+/* ---------- Bank statements (.csv or .xlsx): debits come in as Unsorted, with their dates ---------- */
+const bankLooksLikeDate = v => !!cellDate(v);
+function bankLooksLikeAmount(v){
+  if(v === '' || v === null || v === undefined) return false;
+  if(typeof v === 'number') return true;
+  return /^-?\d+(\.\d+)?$/.test(String(v).trim().replace(/[$,]/g,''));
 }
-function scenarioCategoryTotals(scenario){
-  const map = {};
-  scenario.expenses.forEach(e=>{
-    const cat = (e.category||'UNSORTED').toUpperCase();
-    map[cat] = (map[cat]||0) + monthlyOf(e);
-  });
-  return map;
-}
-function freshScenarioExpenses(source){
-  return JSON.parse(JSON.stringify(source)).map(e=> ({ ...e, id:newId() }));
-}
-function freshScenarioSavings(source){
-  return JSON.parse(JSON.stringify(source||[])).map(b=> ({ ...b, id:newId(), split:b.split||{} }));
-}
-function scenarioSavingsTotal(scenario){
-  return (scenario.savings||[]).reduce((s,b)=> s + (Number(b.monthly)||0), 0);
-}
-// Scenarios created before savings were part of them only hold expenses. Give them a
-// copy of the current live goals, so they start out matching the live budget.
-function ensureScenarioSavings(scenario){
-  if(Array.isArray(scenario.savings)) return false;
-  scenario.savings = freshScenarioSavings(state.savings.buckets);
-  return true;
-}
+const bankIsBlankRow = row => !row || row.every(c=> String(c === null || c === undefined ? '' : c).trim() === '');
 
-function renderScenarios(root){
-  if(!scenarioSelectedId && state.scenarios.length) scenarioSelectedId = state.scenarios[0].id;
-  const scenario = state.scenarios.find(s=> s.id===scenarioSelectedId);
-
-  root.innerHTML = `
-    <h2>Test a budget</h2>
-    <p class="lede">Build alternate budgets side by side with your live one and see the impact before committing to anything. Changes here never touch your real Expenses.</p>
-    <div class="scenario-tabs" id="scenarioTabs"></div>
-    <div id="scenarioBody"></div>
-  `;
-
-  const tabsWrap = document.getElementById('scenarioTabs');
-  tabsWrap.innerHTML = state.scenarios.map(s=>
-    `<button class="scenario-chip ${s.id===scenarioSelectedId?'active':''}" data-sid="${s.id}">${escapeHtml(s.name)}</button>`
-  ).join('') + `<button class="scenario-chip add" id="newScenarioBtn">+ New scenario</button>`;
-
-  tabsWrap.querySelectorAll('[data-sid]').forEach(btn=>{
-    btn.addEventListener('click', ()=>{ scenarioSelectedId = btn.dataset.sid; render(); });
-  });
-  document.getElementById('newScenarioBtn').addEventListener('click', ()=>{
-    const s = { id:newId(), name:'Scenario '+(state.scenarios.length+1), expenses: freshScenarioExpenses(state.expenses), savings: freshScenarioSavings(state.savings.buckets) };
-    state.scenarios.push(s);
-    scenarioSelectedId = s.id;
-    saveState(); render();
-  });
-
-  const body = document.getElementById('scenarioBody');
-  if(!scenario){
-    body.innerHTML = `<div class="empty" style="padding:30px 0;">No scenarios yet. Click "+ New scenario" above to start from a copy of your live budget and try changes risk-free.</div>`;
-    return;
-  }
-
-  if(ensureScenarioSavings(scenario)) saveState();
-  const income = totalMonthlyIncome();
-  const liveExp = totalMonthlyExpenses(), scenExp = scenarioTotal(scenario);
-  const liveSav = totalMonthlySavings(), scenSav = scenarioSavingsTotal(scenario);
-  const liveLeft = income - liveExp - liveSav, scenLeft = income - scenExp - scenSav;
-  // Colour the difference by whether it's good news: spending more is bad, ending
-  // the month with more left over is good. Saving more or less is shown neutrally,
-  // since its effect already shows up in "Left over".
-  const diffCell = (d, goodWhenUp)=>{
-    if(Math.abs(d) < 0.005) return `<td class="num">—</td>`;
-    const col = goodWhenUp===null ? 'var(--ink)' : ((d>0)===goodWhenUp ? 'var(--good)' : 'var(--warn)');
-    return `<td class="num" style="color:${col}; font-weight:600;">${d>0?'+':''}${fmt(d)}</td>`;
-  };
-
-  body.innerHTML = `
-    <div class="scenario-header">
-      <input type="text" id="scenarioNameInput" value="${escapeHtml(scenario.name)}">
-      <div class="scenario-actions">
-        <button class="btn small ghost" id="duplicateScenarioBtn">Duplicate</button>
-        <button class="btn small" id="applyScenarioBtn">Apply as live budget</button>
-        <button class="icon-btn" id="deleteScenarioBtn" title="Delete scenario">✕</button>
-      </div>
-    </div>
-
-    <div class="scen-compare-wrap">
-      <table class="scen-compare">
-        <thead><tr><th></th><th class="num">Live budget</th><th class="num">This scenario</th><th class="num">Difference</th></tr></thead>
-        <tbody>
-          <tr><td>Expenses</td><td class="num">${fmt(liveExp)}</td><td class="num">${fmt(scenExp)}</td>${diffCell(scenExp-liveExp, false)}</tr>
-          <tr><td>Savings</td><td class="num">${fmt(liveSav)}</td><td class="num">${fmt(scenSav)}</td>${diffCell(scenSav-liveSav, null)}</tr>
-          <tr class="total"><td>Left over <span style="font-weight:400; color:var(--ink-soft);">(of ${fmt(income)} income)</span></td>
-            <td class="num" style="color:${liveLeft<0?'var(--warn)':'inherit'}">${fmt(liveLeft)}</td>
-            <td class="num" style="color:${scenLeft<0?'var(--warn)':'inherit'}">${fmt(scenLeft)}</td>${diffCell(scenLeft-liveLeft, true)}</tr>
-        </tbody>
-      </table>
-    </div>
-
-    <div class="block-head"><h3>By category</h3><span class="hint">Dark tick marks your live budget</span></div>
-    <div id="scenarioBvaTable"></div>
-
-    <div class="block-head" style="margin-top:28px;"><h3>Scenario savings goals</h3><span class="hint">Each goal keeps its per-person split from the Savings tab</span></div>
-    <div id="scenarioSavings"></div>
-
-    <div class="block-head" style="margin-top:28px;"><h3>Scenario expenses</h3></div>
-    <div id="scenarioGroups"></div>
-    <div class="add-inline" style="max-width:320px;">
-      <input type="text" id="scenarioNewCatInput" placeholder="New category name">
-      <button class="btn small ghost" id="scenarioAddCatBtn">+ Add category</button>
-    </div>
-  `;
-
-  document.getElementById('scenarioNameInput').addEventListener('change', (e)=>{
-    const v = e.target.value.trim();
-    if(v) scenario.name = v;
-    saveState(); render();
-  });
-  document.getElementById('duplicateScenarioBtn').addEventListener('click', ()=>{
-    const copy = { id:newId(), name:scenario.name+' copy', expenses: freshScenarioExpenses(scenario.expenses), savings: freshScenarioSavings(scenario.savings) };
-    state.scenarios.push(copy);
-    scenarioSelectedId = copy.id;
-    saveState(); render();
-  });
-  document.getElementById('applyScenarioBtn').addEventListener('click', ()=>{
-    if(!confirm(`Replace your live budget with "${scenario.name}"? Your current expenses and savings goals will be overwritten — the scenario itself stays here so you can compare again later.`)) return;
-    // The live rows are replaced with fresh copies, so the old rows must be deleted
-    // from the database too — otherwise they reappear alongside the new ones on reload.
-    state.expenses.forEach(e=> syncDeleteRow('expenses', e.id));
-    state.savings.buckets.forEach(b=> syncDeleteRow('savings_buckets', b.id));
-    state.expenses = freshScenarioExpenses(scenario.expenses);
-    state.savings.buckets = freshScenarioSavings(scenario.savings);
-    scenario.expenses.forEach(e=>{
-      const cat = (e.category||'').toUpperCase();
-      if(cat && !state.categories.includes(cat)) state.categories.push(cat);
-    });
-    saveState(); render();
-  });
-  document.getElementById('deleteScenarioBtn').addEventListener('click', ()=>{
-    if(!confirm(`Delete "${scenario.name}"? This can't be undone.`)) return;
-    state.scenarios = state.scenarios.filter(s=> s.id!==scenario.id);
-    scenarioSelectedId = state.scenarios.length ? state.scenarios[0].id : null;
-    saveState(); render();
-  });
-
-  renderScenarioBva(scenario);
-  renderScenarioSavings(scenario);
-  renderScenarioGroups(scenario);
-
-  document.getElementById('scenarioAddCatBtn').addEventListener('click', ()=>{
-    const input = document.getElementById('scenarioNewCatInput');
-    const name = input.value.trim();
-    if(!name) return;
-    const cat = name.toUpperCase();
-    if(!state.categories.includes(cat)) state.categories.push(cat);
-    saveState(); render();
-  });
-}
-
-function renderScenarioSavings(scenario){
-  const wrap = document.getElementById('scenarioSavings');
-  const live = Object.fromEntries(state.savings.buckets.map(b=> [b.name.trim().toLowerCase(), b]));
-  const rows = scenario.savings.map(b=>{
-    const lb = live[(b.name||'').trim().toLowerCase()];
-    const delta = lb ? (Number(b.monthly)||0) - (Number(lb.monthly)||0) : null;
-    const deltaTxt = delta===null ? '<span style="color:var(--ink-soft);">new</span>'
-      : Math.abs(delta)<0.005 ? '<span style="color:var(--ink-soft);">—</span>'
-      : `<span style="font-weight:600;">${delta>0?'+':''}${fmt(delta)}</span>`;
-    return `<tr>
-      <td><input type="text" value="${escapeHtml(b.name)}" data-scen-bucket="${escapeHtml(b.id)}" data-field="name"></td>
-      <td><input class="amt" type="text" inputmode="decimal" value="${b.target}" data-scen-bucket="${escapeHtml(b.id)}" data-field="target"></td>
-      <td><input class="amt" type="text" inputmode="decimal" value="${b.monthly}" data-scen-bucket="${escapeHtml(b.id)}" data-field="monthly"></td>
-      <td class="amt">${deltaTxt}</td>
-      <td class="actions"><button class="icon-btn" data-scen-bucket-del="${escapeHtml(b.id)}" title="Remove goal">✕</button></td>
-    </tr>`;
-  }).join('');
-  wrap.innerHTML = `
-    <div class="cat-group"><div class="exp-scroll"><table class="exp" style="min-width:520px;">
-      <thead><tr><th style="width:36%">Goal</th><th style="width:20%">Target</th><th style="width:20%">Monthly</th><th style="width:16%" title="Monthly contribution compared with the live goal of the same name">vs live</th><th></th></tr></thead>
-      <tbody>${rows || `<tr><td colspan="5" class="empty" style="padding:10px;">No savings goals in this scenario.</td></tr>`}</tbody>
-    </table></div>
-    <div class="add-row-bar"><button class="btn small ghost" id="scenAddBucketBtn">+ Add savings goal</button></div></div>`;
-
-  wrap.querySelectorAll('input[data-scen-bucket]').forEach(el=>{
-    el.addEventListener('change', ()=>{
-      const b = scenario.savings.find(x=> x.id===el.dataset.scenBucket);
-      if(!b) return;
-      const f = el.dataset.field;
-      if(f==='name'){ const v = el.value.trim(); if(v) b.name = v; }
-      else b[f] = Math.max(0, parseFloat(el.value)||0);
-      saveState(); render();
-    });
-  });
-  wrap.querySelectorAll('[data-scen-bucket-del]').forEach(btn=>{
-    btn.addEventListener('click', ()=>{
-      scenario.savings = scenario.savings.filter(x=> x.id!==btn.dataset.scenBucketDel);
-      saveState(); render();
-    });
-  });
-  document.getElementById('scenAddBucketBtn').addEventListener('click', ()=>{
-    scenario.savings.push({ id:newId(), name:'New goal', target:1000, start:0, monthly:50, split:{} });
-    saveState(); render();
-  });
-}
-
-function renderScenarioBva(scenario){
-  const wrap = document.getElementById('scenarioBvaTable');
-  const liveTotals = categoryTotals();
-  const scenTotals = scenarioCategoryTotals(scenario);
-  const cats = Array.from(new Set([...Object.keys(liveTotals), ...Object.keys(scenTotals)]));
-  if(cats.length===0){ wrap.innerHTML = '<div class="empty">No categories yet.</div>'; return; }
-  const maxVal = Math.max(1, ...cats.map(c=> Math.max(liveTotals[c]||0, scenTotals[c]||0)));
-
-  wrap.innerHTML = cats.sort((a,b)=> (scenTotals[b]||0)-(scenTotals[a]||0)).map(c=>{
-    const live = liveTotals[c]||0, scen = scenTotals[c]||0;
-    const diff = scen - live;
-    const fillPct = Math.min(100, (scen/maxVal)*100);
-    const livePct = Math.min(100, (live/maxVal)*100);
-    return `<div class="bva-row">
-      <span class="cat-name">${escapeHtml(titleCase(c))}</span>
-      <div class="bva-track">
-        <div class="bva-fill" style="width:${fillPct}%; background:${colorFor(c)}"></div>
-        <div class="bva-budget-mark" style="left:${livePct}%"></div>
-      </div>
-      <span class="amt">${fmt(live)}</span>
-      <span class="amt">${fmt(scen)}</span>
-      <span class="amt variance ${diff>0?'over':'under'}">${diff>0?'+':''}${fmt(diff)}</span>
-      <span></span>
-    </div>`;
-  }).join('');
-}
-
-function renderScenarioGroups(scenario){
-  const wrap = document.getElementById('scenarioGroups');
-  const totals = scenarioCategoryTotals(scenario);
-  const cats = Array.from(new Set([...state.categories, ...Object.keys(totals)]));
-  const ordered = cats.sort((a,b)=> (totals[b]||0)-(totals[a]||0));
-
-  wrap.innerHTML = '';
-  if(ordered.length===0){ wrap.innerHTML = '<div class="empty">No categories yet.</div>'; return; }
-
-  ordered.forEach(cat=>{
-    const items = scenario.expenses.filter(e=> (e.category||'').toUpperCase()===cat);
-    const group = document.createElement('div');
-    group.className = 'cat-group';
-    group.innerHTML = `
-      <div class="cat-group-head">
-        <span class="swatch" style="background:${colorFor(cat)}"></span>
-        <span class="name">${escapeHtml(titleCase(cat))}</span>
-        <span class="total">${fmt(totals[cat]||0)} / mo</span>
-      </div>
-      <div class="exp-scroll"><table class="exp" style="min-width:600px;">
-        <thead><tr>
-          <th style="width:26%">Item</th>
-          <th style="width:16%">Who</th>
-          <th style="width:16%">Frequency</th>
-          <th style="width:16%">Amount</th>
-          <th style="width:16%">Monthly</th>
-          <th></th>
-        </tr></thead>
-        <tbody></tbody>
-      </table></div>
-      <div class="add-row-bar"><button class="btn small ghost" data-scenaddto="${escapeHtml(cat)}">+ Add item to ${escapeHtml(titleCase(cat))}</button></div>
-    `;
-    const tbody = group.querySelector('tbody');
-    items.forEach(e=>{
-      const tr = document.createElement('tr');
-      tr.innerHTML = `
-        <td><input type="text" value="${escapeHtml(e.item)}" data-id="${e.id}" data-field="item"></td>
-        <td><select data-id="${e.id}" data-field="person">${whoOptions(e.person)}</select></td>
-        <td>
-          <select data-id="${e.id}" data-field="frequency">
-            <option value="MONTHLY" ${e.frequency==='MONTHLY'?'selected':''}>Monthly</option>
-            <option value="YEARLY" ${e.frequency==='YEARLY'?'selected':''}>Yearly</option>
-          </select>
-        </td>
-        <td><input class="amt" type="text" inputmode="decimal" step="0.01" value="${e.amount}" data-id="${e.id}" data-field="amount"></td>
-        <td class="amt">${fmt(monthlyOf(e), 2)}</td>
-        <td class="actions"><button class="icon-btn" data-scendel="${e.id}" title="Remove">✕</button></td>
-      `;
-      tbody.appendChild(tr);
-    });
-    if(items.length===0){
-      const tr = document.createElement('tr');
-      tr.innerHTML = `<td colspan="6" class="empty" style="padding:10px;">No items in this category yet.</td>`;
-      tbody.appendChild(tr);
-    }
-    wrap.appendChild(group);
-  });
-
-  wrap.querySelectorAll('input,select').forEach(el=>{
-    el.addEventListener('change', (ev)=>{
-      const id = ev.target.dataset.id, field = ev.target.dataset.field;
-      const exp = scenario.expenses.find(x=> x.id===id);
-      if(!exp) return;
-      exp[field] = field==='amount' ? (parseFloat(ev.target.value)||0) : ev.target.value;
-      saveState(); render();
-    });
-  });
-  wrap.querySelectorAll('[data-scendel]').forEach(btn=>{
-    btn.addEventListener('click', ()=>{
-      scenario.expenses = scenario.expenses.filter(x=> x.id!==btn.dataset.scendel);
-      saveState(); render();
-    });
-  });
-  wrap.querySelectorAll('[data-scenaddto]').forEach(btn=>{
-    btn.addEventListener('click', ()=>{
-      scenario.expenses.push({ id:newId(), category:btn.dataset.scenaddto, item:'New item', person:'All', frequency:'MONTHLY', amount:0 });
-      saveState(); render();
-    });
-  });
-}
-
-/* ============================= FLOW ============================= */
-
-let flowMode = 'category'; // 'category' | 'person'
-let flowDataset = 'budgeted'; // 'budgeted' | 'actual'
-let flowExpandedId = null;
-let flowSelectedId = 'income';
-
-function actualCategoryTotals(){
-  const map = {};
-  state.actuals.forEach(a=>{
-    const cat = (a.category||'UNSORTED').toUpperCase();
-    map[cat] = (map[cat]||0) + (Number(a.amount)||0);
-  });
-  return map;
-}
-function itemsForCategoryActual(cat){
-  return state.actuals.filter(a=> (a.category||'').toUpperCase()===cat).sort((a,b)=> (Number(b.amount)||0)-(Number(a.amount)||0));
-}
-
-function personColorPalette(){
-  return ['var(--cat-bills)','var(--cat-insurances)','var(--cat-mortgage)','var(--cat-subscriptions)','var(--cat-car)','var(--cat-yearly)'];
-}
-function colorForPerson(name, idx){
-  if(state.personColors && state.personColors[name]) return state.personColors[name];
-  if(name==='All') return resolveVar('var(--ink-soft)');
-  const pal = personColorPalette();
-  return resolveVar(pal[idx % pal.length]);
-}
-
-function expensesByPerson(){
-  const people = ['All', ...state.users];
-  const totals = {};
-  people.forEach(p=> totals[p]=0);
-  state.expenses.forEach(e=>{
-    const p = people.includes(e.person) ? e.person : 'All';
-    totals[p] = (totals[p]||0) + monthlyOf(e);
-  });
-  return totals;
-}
-function itemsForPerson(name){
-  const people = ['All', ...state.users];
-  return state.expenses.filter(e=> (people.includes(e.person) ? e.person : 'All') === name)
-    .sort((a,b)=> monthlyOf(b)-monthlyOf(a));
-}
-function itemsForCategory(cat){
-  return state.expenses.filter(e=> (e.category||'').toUpperCase()===cat).sort((a,b)=> monthlyOf(b)-monthlyOf(a));
-}
-
-// One person's share of each savings goal, largest first.
-function saverShares(person){
-  return state.savings.buckets.map(b=> ({ bucket:b, amount:(Number(b.monthly)||0) * (bucketSplit(b)[person]||0) / 100 }))
-    .filter(s=> s.amount>0.004).sort((a,b)=> b.amount-a.amount);
-}
-
-function buildFlowTree(){
-  const income = totalMonthlyIncome();
-  const isActual = flowDataset === 'actual';
-  const totalExp = isActual ? totalActual() : totalMonthlyExpenses();
-  const totalSav = totalMonthlySavings();
-  const left = isActual ? (income - totalExp) : leftover(); // may be negative; not rendered as a node, only used for the callout
-
-  const expensesNode = { id:'expenses', label: isActual ? 'Actual spending' : 'Expenses', value:totalExp, color:resolveVar('var(--cat-loans)') };
-  const savingsNode  = { id:'savings',  label:'Savings',  value:totalSav, color:resolveVar('var(--savings)') };
-  const col1 = isActual ? [expensesNode].filter(n=>n.value>0.004) : [expensesNode, savingsNode].filter(n=> n.value > 0.004);
-
-  let branchNodes;
-  if(isActual){
-    const totals = actualCategoryTotals();
-    branchNodes = Object.keys(totals).sort((a,b)=> totals[b]-totals[a]).map(c=> ({
-      id:'cat:'+c, label:titleCase(c), value:totals[c], color:resolveVar(colorFor(c)), parent:'expenses', kind:'category', key:c
-    }));
-  } else if(flowMode === 'category'){
-    const totals = categoryTotals();
-    branchNodes = Object.keys(totals).sort((a,b)=> totals[b]-totals[a]).map(c=> ({
-      id:'cat:'+c, label:titleCase(c), value:totals[c], color:resolveVar(colorFor(c)), parent:'expenses', kind:'category', key:c
-    }));
+function parseBankWorkbook(wb){
+  let rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header:1, defval:'', raw:true }).filter(r=> !bankIsBlankRow(r));
+  if(!rows.length) return [];
+  // Some banks export a header row (Date, Description, Debit…); others (ANZ, Bendigo) don't.
+  const headerKeywords = /^(date|description|narrative|details|merchant|payee|memo|transaction|amount|debit|credit|balance|reference|account)/i;
+  const first = rows[0];
+  const looksLikeHeader = first.filter(c=> typeof c === 'string' && headerKeywords.test(c.trim())).length >= 2 && !bankLooksLikeDate(first[0]);
+  const header = looksLikeHeader ? first.map(h=> String(h||'').toLowerCase().trim()) : null;
+  const data = (looksLikeHeader ? rows.slice(1) : rows).filter(r=> !bankIsBlankRow(r));
+  if(!data.length) return [];
+  let dateIdx = -1, descIdx = null, amountIdx = -1, debitIdx = -1;
+  if(header){
+    dateIdx = header.findIndex(h=> /date/.test(h));
+    descIdx = header.findIndex(h=> /(description|narrative|details|merchant|payee|memo|transaction)/.test(h));
+    debitIdx = header.findIndex(h=> /debit/.test(h));
+    amountIdx = header.findIndex(h=> h === 'amount' || (/amount/.test(h) && !/debit|credit/.test(h)));
   } else {
-    const totals = expensesByPerson();
-    branchNodes = Object.keys(totals).filter(p=> totals[p]>0.004).sort((a,b)=> totals[b]-totals[a]).map((p,i)=> ({
-      id:'person:'+p, label:p, value:totals[p], color:colorForPerson(p,i), parent:'expenses', kind:'person', key:p
-    }));
-  }
-  let bucketNodes;
-  if(isActual){
-    bucketNodes = [];
-  } else if(flowMode === 'person' && state.users.length){
-    // By person: divide the Savings branch by each person's share of every goal
-    // (from each goal's split on the Savings tab), plus anything left unallocated.
-    const { totals, unallocated } = savingsByPerson();
-    bucketNodes = state.users.map((u,i)=> ({
-      id:'saver:'+u, label:u+' · savings', value:totals[u], color:colorForPerson(u,i), parent:'savings', kind:'saver', key:u
-    })).filter(n=> n.value>0.004).sort((a,b)=> b.value-a.value);
-    if(unallocated>0.004) bucketNodes.push({ id:'saver-unallocated', label:'Not allocated', value:unallocated, color:resolveVar('var(--ink-soft)'), parent:'savings', kind:'saver-unallocated' });
-  } else {
-    bucketNodes = state.savings.buckets.filter(b=> b.monthly>0.004).map(b=> ({
-      id:'bucket:'+b.id, label:b.name, value:b.monthly, color:resolveVar('var(--savings)'), parent:'savings', kind:'bucket', key:b.id
-    }));
-  }
-  const col2 = [...branchNodes, ...bucketNodes];
-
-  let col3 = [];
-  const expandedNode = flowExpandedId ? col2.find(n=> n.id===flowExpandedId) : null;
-  if(expandedNode && expandedNode.kind==='saver'){
-    col3 = saverShares(expandedNode.key).map(s=> ({
-      id:'share:'+s.bucket.id+':'+expandedNode.key, label:s.bucket.name, value:s.amount, color:expandedNode.color, parent:expandedNode.id
-    }));
-  } else if(expandedNode && (expandedNode.kind==='category' || expandedNode.kind==='person')){
-    const items = isActual ? itemsForCategoryActual(expandedNode.key)
-      : (expandedNode.kind==='category' ? itemsForCategory(expandedNode.key) : itemsForPerson(expandedNode.key));
-    col3 = items.filter(e=> (isActual?Number(e.amount)||0:monthlyOf(e)) > 0.004).map(e=> ({
-      id:'item:'+e.id, label:e.item, value: isActual?Number(e.amount)||0:monthlyOf(e), color:expandedNode.color, parent:expandedNode.id
-    }));
-  }
-
-  const root = { id:'income', label:'Income', value:income, color:resolveVar('var(--brand)') };
-  return { root, col1, col2, col3, expandedNode, leftover:left, isActual };
-}
-
-function flowNodeInfo(tree, id){
-  if(id==='income'){
-    const rows = state.income.earners.filter(p=>p.monthly>0).map(p=> ({ label:p.name, value:p.monthly }));
-    return { label:'Income', value: tree.root.value, rows, rowsLabel:'By earner' };
-  }
-  const all = [...tree.col1, ...tree.col2, ...tree.col3];
-  const node = all.find(n=> n.id===id);
-  if(!node) return null;
-  if(id==='expenses'){
-    return { label:node.label, value:node.value, rows: tree.col2.filter(n=>n.parent==='expenses').map(n=>({label:n.label,value:n.value})), rowsLabel: tree.isActual ? 'By category' : (flowMode==='category' ? 'By category' : 'By person') };
-  }
-  if(id==='savings'){
-    return { label:'Savings', value:node.value, rows: tree.col2.filter(n=>n.parent==='savings').map(n=>({label:n.label,value:n.value})), rowsLabel: (flowMode==='person' && state.users.length) ? 'By person' : 'By goal' };
-  }
-  if(node.kind==='saver'){
-    return { label:node.label, value:node.value, rows: saverShares(node.key).map(s=>({label:s.bucket.name, value:s.amount})), rowsLabel:node.key+"'s share of each goal" };
-  }
-  if(node.kind==='saver-unallocated'){
-    return { label:node.label, value:node.value, rows:[], rowsLabel:'' , note:'Part of a goal whose split adds up to less than 100% — adjust it on the Savings tab.' };
-  }
-  if(node.kind==='category'){
-    const items = tree.isActual ? itemsForCategoryActual(node.key) : itemsForCategory(node.key);
-    const rows = tree.isActual ? items.map(a=>({label:a.item,value:Number(a.amount)||0})) : items.map(e=>({label:e.item,value:monthlyOf(e)}));
-    return { label:node.label, value:node.value, rows, rowsLabel:'Items in this category' };
-  }
-  if(node.kind==='person'){
-    const items = itemsForPerson(node.key);
-    return { label:node.label, value:node.value, rows: items.map(e=>({label:e.item,value:monthlyOf(e)})), rowsLabel:'Items assigned to '+node.label };
-  }
-  if(node.kind==='bucket'){
-    const b = state.savings.buckets.find(x=> 'bucket:'+x.id===id);
-    return { label:node.label, value:node.value, rows: b ? [{label:'Target', value:b.target},{label:'Saved so far', value:b.start||0}] : [], rowsLabel:'Goal details' };
-  }
-  // item leaf
-  return { label:node.label, value:node.value, rows:[], rowsLabel:'' };
-}
-
-function flowLegendItems(tree){
-  const items = [];
-  const expensesNode = tree.col1.find(n=>n.id==='expenses');
-  if(expensesNode) items.push({ label:'Expenses (total)', color: expensesNode.color });
-  tree.col2.filter(n=> n.parent==='expenses').forEach(n=> items.push({ label:n.label, color:n.color }));
-  const savingsNode = tree.col1.find(n=>n.id==='savings');
-  if(savingsNode) items.push({ label:'Savings', color: savingsNode.color });
-  return items;
-}
-
-function renderFlow(root){
-  const tree0 = buildFlowTree(); // for the callout, before DOM exists
-  const left = tree0.leftover;
-  const isActual = flowDataset === 'actual';
-  let calloutClass = 'neutral';
-  let calloutText = isActual
-    ? "Every dollar of income tracked so far has a category assigned."
-    : "Every dollar of income is currently allocated to expenses and savings.";
-  if(left < -0.004){
-    calloutClass = 'warn';
-    calloutText = isActual
-      ? `⚠ You've actually spent ${fmt(-left)}/mo more than your income — look for the red band on the Income bar below.`
-      : `⚠ Over budget by ${fmt(-left)}/mo — expenses and savings together add up to more than you're bringing in. Look for the red band and dashed line on the Income bar below.`;
-  } else if(left > 0.004){
-    calloutClass = 'good';
-    calloutText = isActual
-      ? `💰 ${fmt(left)}/mo of income hasn't shown up as actual spending yet.`
-      : `💰 ${fmt(left)}/mo left over after expenses and savings — not yet assigned anywhere.`;
-  }
-
-  root.innerHTML = `
-    <h2>Money flow</h2>
-    <p class="lede">See income split into bills and savings, sized exactly to the dollar. Hover any bar for a quick look, or click a category or person to break it down further.</p>
-    <div class="flow-callout ${calloutClass}">${calloutText}</div>
-    <div class="flow-controls">
-      <div style="display:flex; gap:10px; flex-wrap:wrap;">
-        <div class="freq-toggle" id="flowDatasetToggle">
-          <button data-d="budgeted" class="${flowDataset==='budgeted'?'active':''}">Budgeted</button>
-          <button data-d="actual" class="${flowDataset==='actual'?'active':''}">Actual</button>
-        </div>
-        ${!isActual ? `<div class="freq-toggle" id="flowModeToggle">
-          <button data-m="category" class="${flowMode==='category'?'active':''}">By category</button>
-          <button data-m="person" class="${flowMode==='person'?'active':''}">By person</button>
-        </div>` : ''}
-      </div>
-      <span class="hint">Bar height = dollar amount · scroll or zoom if it runs wide</span>
-    </div>
-    <div class="flow-layout">
-      <div class="flow-chart-wrap" id="flowChartWrap"></div>
-      <div class="flow-aside">
-        <div class="flow-legend" id="flowLegend"></div>
-        <div class="flow-panel" id="flowPanel"></div>
-      </div>
-    </div>
-  `;
-
-  document.getElementById('flowDatasetToggle').querySelectorAll('button').forEach(btn=>{
-    btn.addEventListener('click', ()=>{
-      flowDataset = btn.dataset.d;
-      flowMode = 'category';
-      flowExpandedId = null;
-      flowSelectedId = 'income';
-      render();
-    });
-  });
-  const modeToggle = document.getElementById('flowModeToggle');
-  if(modeToggle){
-    modeToggle.querySelectorAll('button').forEach(btn=>{
-      btn.addEventListener('click', ()=>{
-        flowMode = btn.dataset.m;
-        flowExpandedId = null;
-        flowSelectedId = 'income';
-        render();
-      });
-    });
-  }
-
-  const tree = buildFlowTree();
-  const chartWrap = document.getElementById('flowChartWrap');
-  const tooltipDiv = document.createElement('div');
-  tooltipDiv.className = 'flow-tooltip';
-  tooltipDiv.id = 'flowTooltip';
-  chartWrap.appendChild(tooltipDiv);
-  chartWrap.appendChild(drawFlowDiagram(tree));
-  renderFlowLegend(tree);
-  renderFlowPanel(tree);
-}
-
-function renderFlowLegend(tree){
-  const legend = document.getElementById('flowLegend');
-  const items = flowLegendItems(tree);
-  legend.innerHTML = `<h4>Legend</h4><ul>${items.map(it=>
-    `<li><span class="swatch" style="background:${it.color}"></span>${escapeHtml(it.label)}</li>`
-  ).join('')}</ul>`;
-}
-
-function renderFlowPanel(tree){
-  const panel = document.getElementById('flowPanel');
-  const info = flowNodeInfo(tree, flowSelectedId) || flowNodeInfo(tree, 'income');
-  const income = tree.root.value || 1;
-  const pct = info.value / income;
-  panel.innerHTML = `
-    <h4>${escapeHtml(info.label)}</h4>
-    <div class="amt-big">${fmt(info.value)}<span style="font-size:12px; color:var(--ink-soft); font-weight:500;"> /mo</span></div>
-    <div class="pct-line">${pct2(pct)} of monthly income</div>
-    ${info.note ? `<p style="font-size:12px; color:var(--warn); margin:0 0 10px;">${escapeHtml(info.note)}</p>` : ''}
-    ${info.rows.length ? `<div class="hint" style="font-size:11px; text-transform:uppercase; letter-spacing:0.05em; margin-bottom:4px;">${escapeHtml(info.rowsLabel)}</div>
-    <ul class="sub-list">${info.rows.map(r=> `<li><span class="n">${escapeHtml(r.label)}</span><span class="v">${fmt(r.value)}</span></li>`).join('')}</ul>` : ''}
-    <div class="flow-hint">${flowExpandedId ? 'Click the highlighted bar again to collapse it.' : 'Click a category or person bar to see its individual items.'}</div>
-  `;
-}
-
-function pct2(p){ return (p*100).toFixed(1)+'%'; }
-
-function measureTextWidth(text, fontPx, weight){
-  if(!measureTextWidth._ctx){
-    try{
-      const c = document.createElement('canvas');
-      measureTextWidth._ctx = c.getContext && c.getContext('2d');
-    }catch(e){ measureTextWidth._ctx = null; }
-  }
-  const ctx = measureTextWidth._ctx;
-  if(!ctx) return text.length * fontPx * 0.56; // fallback estimate if canvas 2D isn't available
-  ctx.font = `${weight||600} ${fontPx}px Inter, sans-serif`;
-  return ctx.measureText(text).width;
-}
-
-function drawFlowDiagram(tree){
-  const ns = 'http://www.w3.org/2000/svg';
-  const expanded = !!tree.expandedNode;
-
-  const barW = 24;              // fixed cross-section width of every bar
-  const topPad = 22, bottomPad = 22, leftPad = 26, rightPad = 40;
-  const headerBlockH = 26;      // dedicated space above every bar for its two-line header
-  const rowGap = 15;            // vertical breathing room between rows
-  const minRunLen = 100, maxRunLen = 260; // horizontal travel: big values are short, small values are long
-  const baselineIncomeH = 230;  // Income bar's thickness at its own true value
-  const scale = baselineIncomeH / (tree.root.value || 1);
-  const minHitH = 8;
-
-  function runLength(value, minV, maxV){
-    if(maxV <= minV) return (minRunLen+maxRunLen)/2;
-    const t = (value-minV)/(maxV-minV); // 1 = biggest value in this tier
-    return maxRunLen - t*(maxRunLen-minRunLen);
-  }
-
-  // ---- thickness (bar height) is strictly proportional to value; a parent only grows
-  // beyond its own proportional thickness if its children's rows need more room ----
-  function footprintOf(nodes){
-    if(!nodes.length) return 0;
-    return nodes.reduce((s,n)=> s + headerBlockH + n.h, 0) + rowGap*(nodes.length-1);
-  }
-  if(expanded) tree.col3.forEach(n=>{ n.h = Math.max(n.value*scale, 0.5); });
-  tree.col2.forEach(n=>{
-    n.h = Math.max(n.value*scale, 0.5);
-    if(expanded && n.id===flowExpandedId) n.h = Math.max(n.h, footprintOf(tree.col3));
-  });
-  tree.col1.forEach(p=>{
-    const kids = tree.col2.filter(n=> n.parent===p.id);
-    p.h = Math.max(p.value*scale, footprintOf(kids));
-  });
-  const rootNode = tree.root;
-  const rootTrueH = Math.max(rootNode.value*scale, 0.5); // proportional height before any header-space growth
-  // Income's own header sits level with the first column's header, so its bar only needs
-  // to span from that first bar down to the last one (the footprint minus one header).
-  rootNode.h = Math.max(rootTrueH, footprintOf(tree.col1) - headerBlockH);
-
-  // ---- horizontal placement: each node gets its own run-length based on its value,
-  // so bars in the same tier don't need to line up with each other ----
-  // Income gets a header block above its bar like every other node; without one its
-  // label position was undefined and the label was drawn off the top of the chart.
-  rootNode.x = leftPad; rootNode.headerY = topPad; rootNode.y = topPad + headerBlockH;
-  const col1Vals = tree.col1.map(n=>n.value);
-  tree.col1.forEach(n=>{ n.x = rootNode.x + barW + runLength(n.value, Math.min(...col1Vals), Math.max(...col1Vals)); });
-  const col2Vals = tree.col2.map(n=>n.value);
-  tree.col2.forEach(n=>{
-    const parent = tree.col1.find(p=>p.id===n.parent);
-    n.x = (parent?parent.x:rootNode.x) + barW + runLength(n.value, Math.min(...col2Vals), Math.max(...col2Vals));
-  });
-  if(expanded){
-    const col3Vals = tree.col3.map(n=>n.value);
-    tree.col3.forEach(n=>{
-      n.x = tree.expandedNode.x + barW + runLength(n.value, Math.min(...col3Vals), Math.max(...col3Vals));
-    });
-  }
-
-  // ---- vertical stacking within each tier: header block, then bar, then gap ----
-  function stackVertical(nodes, startY){
-    let y = startY;
-    nodes.forEach(n=>{
-      n.headerY = y;
-      n.y = y + headerBlockH;
-      y = n.y + n.h + rowGap;
-    });
-  }
-  stackVertical(tree.col1, topPad);
-  stackVertical(tree.col2, topPad);
-  if(expanded) stackVertical(tree.col3, tree.expandedNode.headerY);
-
-  const col1Bottom = tree.col1.length ? tree.col1[tree.col1.length-1].y + tree.col1[tree.col1.length-1].h : topPad;
-  const col2Bottom = tree.col2.length ? tree.col2[tree.col2.length-1].y + tree.col2[tree.col2.length-1].h : topPad;
-  const col3Bottom = expanded && tree.col3.length ? tree.col3[tree.col3.length-1].y + tree.col3[tree.col3.length-1].h : 0;
-  // over-budget is a dollar comparison, not a pixel one — the header-space growth above
-  // can make the Income bar taller without that meaning income was actually exceeded
-  const totalCol1Value = tree.col1.reduce((s,n)=> s+n.value, 0);
-  const overBudget = totalCol1Value > rootNode.value + 0.004;
-  const boundaryY = rootNode.y + rootTrueH;
-
-  // ---- measure every header so the canvas is always wide enough — nothing gets clipped ----
-  function headerLines(n){
-    return [n.label, fmt(n.value) + '/mo · ' + pct2(n.value/(tree.root.value||1))];
-  }
-  let maxRight = rootNode.x + barW + measureTextWidth(rootNode.label, 13, 700) + 12;
-  [rootNode, ...tree.col1, ...tree.col2, ...(expanded?tree.col3:[])].forEach(n=>{
-    const [l1,l2] = headerLines(n);
-    const w = Math.max(measureTextWidth(l1,12.5,700), measureTextWidth(l2,11,500));
-    maxRight = Math.max(maxRight, n.x + Math.max(barW, w) + 4);
-  });
-
-  const H = Math.max(rootNode.y + rootNode.h, col1Bottom, col2Bottom, col3Bottom) + bottomPad;
-  const W = maxRight + rightPad;
-
-  const svg = document.createElementNS(ns,'svg');
-  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
-  svg.setAttribute('width', W); svg.setAttribute('height', H);
-  svg.style.display='block';
-
-  function assignSourceOffsets(parentNode, children){
-    let cum = parentNode.y;
-    children.forEach(c=>{ c._srcY0 = cum; c._srcY1 = cum + c.h; cum = c._srcY1 + rowGap; });
-  }
-  assignSourceOffsets(rootNode, tree.col1);
-  ['expenses','savings'].forEach(pid=>{
-    const parent = tree.col1.find(n=>n.id===pid);
-    const kids = tree.col2.filter(n=> n.parent===pid);
-    if(parent) assignSourceOffsets(parent, kids);
-  });
-  if(expanded && tree.expandedNode) assignSourceOffsets(tree.expandedNode, tree.col3);
-
-  function ribbon(x1,y1a,y1b, x2,y2a,y2b, color){
-    const midX = (x1+x2)/2;
-    const p = document.createElementNS(ns,'path');
-    p.setAttribute('d', `M${x1},${y1a} C${midX},${y1a} ${midX},${y2a} ${x2},${y2a} L${x2},${y2b} C${midX},${y2b} ${midX},${y1b} ${x1},${y1b} Z`);
-    p.setAttribute('fill', color); p.setAttribute('fill-opacity', '0.4');
-    return p;
-  }
-
-  const ribbonLayer = document.createElementNS(ns,'g');
-  const nodeLayer = document.createElementNS(ns,'g');
-  const overlayLayer = document.createElementNS(ns,'g');
-  const warnLayer = document.createElementNS(ns,'g');   // over-budget label, drawn on top
-
-  tree.col1.forEach(n=> ribbonLayer.appendChild(ribbon(rootNode.x+barW, n._srcY0, n._srcY1, n.x, n.y, n.y+n.h, n.color)));
-  tree.col2.forEach(n=>{
-    const parent = tree.col1.find(p=>p.id===n.parent);
-    if(parent) ribbonLayer.appendChild(ribbon(parent.x+barW, n._srcY0, n._srcY1, n.x, n.y, n.y+n.h, n.color));
-  });
-  if(expanded) tree.col3.forEach(n=> ribbonLayer.appendChild(ribbon(tree.expandedNode.x+barW, n._srcY0, n._srcY1, n.x, n.y, n.y+n.h, n.color)));
-
-  const highlightSet = flowHighlightSet(tree);
-  const tooltip = document.getElementById('flowTooltip');
-
-  function tooltipHTML(n){
-    const pctIncome = pct2(n.value/(tree.root.value||1));
-    const lines = [`${fmt(n.value)}/mo · ${fmt(n.value*12)}/yr`, pctIncome + ' of income'];
-    if(n.id==='income'){
-      const earners = state.income.earners.filter(p=>p.monthly>0);
-      if(earners.length) lines.push(earners.map(p=> p.name+' '+fmt(p.monthly)).join(' · '));
-    } else if(n.id==='expenses' || n.id==='savings'){
-      const kids = tree.col2.filter(k=> k.parent===n.id);
-      const noun = n.id==='expenses' ? (flowMode==='category' ? 'categories' : 'people') : ((flowMode==='person' && state.users.length) ? 'people' : 'goals');
-      lines.push(kids.length + ' ' + noun);
-    } else if(n.kind==='category' || n.kind==='person'){
-      const items = tree.isActual ? itemsForCategoryActual(n.key) : (n.kind==='category' ? itemsForCategory(n.key) : itemsForPerson(n.key));
-      const itemOf = (it)=> tree.isActual ? Number(it.amount)||0 : monthlyOf(it);
-      lines.push(items.length + ' item' + (items.length===1?'':'s'));
-      if(items[0]) lines.push('Largest: ' + items[0].item + ' (' + fmt(itemOf(items[0])) + ')');
-      lines.push(pct2(n.value/((tree.isActual?totalActual():totalMonthlyExpenses())||1)) + ' of all ' + (tree.isActual?'actual spending':'expenses'));
-    } else if(n.kind==='saver'){
-      const shares = saverShares(n.key);
-      lines.push(shares.length + ' goal' + (shares.length===1?'':'s'));
-      if(shares[0]) lines.push('Largest: ' + shares[0].bucket.name + ' (' + fmt(shares[0].amount) + ')');
-      lines.push(pct2(n.value/(totalMonthlySavings()||1)) + ' of all savings');
-    } else if(n.kind==='saver-unallocated'){
-      lines.push('A goal\'s split adds up to less than 100%');
-    } else if(n.kind==='bucket'){
-      const b = state.savings.buckets.find(x=> 'bucket:'+x.id===n.id);
-      if(b){
-        lines.push('Target ' + fmt(b.target) + ' · saved ' + fmt(b.start||0));
-        if(b.monthly>0 && b.target>(b.start||0)) lines.push(Math.ceil((b.target-(b.start||0))/b.monthly) + ' months to goal');
-        else if(b.target<=(b.start||0)) lines.push('Goal reached');
-      }
-    } else if(n.parent && tree.expandedNode){
-      lines.push(pct2(n.value/(tree.expandedNode.value||1)) + ' of ' + tree.expandedNode.label);
+    const n = Math.min(data.length, 8), cols = Math.max(...data.map(r=> r.length));
+    const dateScore = new Array(cols).fill(0);
+    for(let c=0;c<cols;c++) for(let i=0;i<n;i++) if(bankLooksLikeDate(data[i][c])) dateScore[c]++;
+    dateIdx = dateScore.indexOf(Math.max(...dateScore)); if(dateScore[dateIdx] === 0) dateIdx = -1;
+    // The amount column is the numeric one with negatives and/or decimals (not account numbers).
+    let best = -1, bestW = -1;
+    for(let c=0;c<cols;c++){
+      if(c === dateIdx) continue;
+      let score = 0, neg = false, dec = false;
+      for(let i=0;i<n;i++){ const v = data[i][c]; if(bankLooksLikeAmount(v)){ score++; const x = numOf(v); if(x < 0) neg = true; if(!Number.isInteger(x)) dec = true; } }
+      if(score < n*0.5) continue;
+      const w = score + (neg?100:0) + (dec?10:0);
+      if(w > bestW){ bestW = w; best = c; }
     }
-    return `<div class="tt-name">${escapeHtml(n.label)}</div>` + lines.map(l=> `<div class="tt-sub">${escapeHtml(l)}</div>`).join('');
+    amountIdx = best;
   }
-
-  function showTooltip(evt, n){
-    if(!tooltip) return;
-    const wrap = document.getElementById('flowChartWrap');
-    const wrapRect = wrap.getBoundingClientRect();
-    tooltip.innerHTML = tooltipHTML(n);
-    tooltip.style.left = (evt.clientX - wrapRect.left + wrap.scrollLeft + 14) + 'px';
-    tooltip.style.top = (evt.clientY - wrapRect.top + wrap.scrollTop + 14) + 'px';
-    tooltip.classList.add('show');
-  }
-  function moveTooltip(evt){
-    if(!tooltip || !tooltip.classList.contains('show')) return;
-    const wrap = document.getElementById('flowChartWrap');
-    const wrapRect = wrap.getBoundingClientRect();
-    tooltip.style.left = (evt.clientX - wrapRect.left + wrap.scrollLeft + 14) + 'px';
-    tooltip.style.top = (evt.clientY - wrapRect.top + wrap.scrollTop + 14) + 'px';
-  }
-  function hideTooltip(){ if(tooltip) tooltip.classList.remove('show'); }
-
-  function drawNode(n, clickable){
-    const g = document.createElementNS(ns,'g');
-    g.setAttribute('class', 'flow-node' + (highlightSet && !highlightSet.has(n.id) ? ' flow-dim' : ''));
-
-    const [l1,l2] = headerLines(n);
-    const headerW = Math.max(barW, measureTextWidth(l1,12.5,700), measureTextWidth(l2,11,500));
-    const padY = Math.max((minHitH - n.h)/2, 0);
-    const hit = document.createElementNS(ns,'rect');
-    hit.setAttribute('x', n.x - 4); hit.setAttribute('y', n.headerY - 2);
-    hit.setAttribute('width', headerW + 8); hit.setAttribute('height', (n.y + n.h) - n.headerY + padY + 4);
-    hit.setAttribute('fill', 'transparent');
-    g.appendChild(hit);
-
-    const label1 = document.createElementNS(ns,'text');
-    label1.setAttribute('x', n.x); label1.setAttribute('y', n.headerY + 11);
-    label1.setAttribute('font-size','12.5'); label1.setAttribute('font-weight','700');
-    label1.setAttribute('fill', resolveVar('var(--ink)'));
-    label1.textContent = l1;
-    g.appendChild(label1);
-
-    const label2 = document.createElementNS(ns,'text');
-    label2.setAttribute('x', n.x); label2.setAttribute('y', n.headerY + 22);
-    label2.setAttribute('font-size','11'); label2.setAttribute('font-weight','500');
-    label2.setAttribute('fill', resolveVar('var(--ink-soft)'));
-    label2.textContent = l2;
-    g.appendChild(label2);
-
-    const rect = document.createElementNS(ns,'rect');
-    rect.setAttribute('class','flow-bar');
-    rect.setAttribute('x', n.x); rect.setAttribute('y', n.y);
-    rect.setAttribute('width', barW); rect.setAttribute('height', n.h);
-    rect.setAttribute('rx', 2); rect.setAttribute('fill', n.color);
-    if(n.id === flowExpandedId){ rect.setAttribute('stroke', resolveVar('var(--ink)')); rect.setAttribute('stroke-width','1.5'); }
-    g.appendChild(rect);
-
-    g.addEventListener('mouseenter', (evt)=> showTooltip(evt, n));
-    g.addEventListener('mousemove', moveTooltip);
-    g.addEventListener('mouseleave', hideTooltip);
-
-    if(clickable){
-      g.addEventListener('click', ()=>{
-        flowSelectedId = n.id;
-        if(n.kind==='category' || n.kind==='person' || n.kind==='saver'){
-          flowExpandedId = (flowExpandedId===n.id) ? null : n.id;
-        } else if(n.id==='expenses' || n.id==='savings'){
-          flowExpandedId = null;
-        }
-        hideTooltip();
-        render();
-      });
-    }
-    return g;
-  }
-
-  nodeLayer.appendChild(drawNode(rootNode, true));
-  tree.col1.forEach(n=> nodeLayer.appendChild(drawNode(n, true)));
-  tree.col2.forEach(n=> nodeLayer.appendChild(drawNode(n, true)));
-  if(expanded) tree.col3.forEach(n=> nodeLayer.appendChild(drawNode(n, false)));
-
-  if(overBudget){
-    const band = document.createElementNS(ns,'rect');
-    band.setAttribute('x', 0); band.setAttribute('y', boundaryY);
-    band.setAttribute('width', W); band.setAttribute('height', Math.max(col1Bottom - boundaryY, 0));
-    band.setAttribute('fill', resolveVar('var(--warn)')); band.setAttribute('fill-opacity','0.08');
-    overlayLayer.appendChild(band);
-
-    const dash = document.createElementNS(ns,'line');
-    dash.setAttribute('x1', 4); dash.setAttribute('x2', W-4);
-    dash.setAttribute('y1', boundaryY); dash.setAttribute('y2', boundaryY);
-    dash.setAttribute('stroke', resolveVar('var(--warn)')); dash.setAttribute('stroke-width','1.5');
-    dash.setAttribute('stroke-dasharray','5 4');
-    overlayLayer.appendChild(dash);
-
-    // Positioned on the left, away from where column headers cluster on the right,
-    // with a solid backing behind it so it stays legible regardless of what's beneath.
-    const warnText = '⚠ ' + fmt(-tree.leftover) + ' over budget';
-    const warnW = measureTextWidth(warnText, 11.5, 700);
-    // Just right of the Income bar (not on top of it), and drawn above everything else.
-    const warnX = rootNode.x + barW + 8, warnY = boundaryY - 8;
-    const halo = document.createElementNS(ns,'rect');
-    halo.setAttribute('x', warnX - 5); halo.setAttribute('y', warnY - 13);
-    halo.setAttribute('width', warnW + 10); halo.setAttribute('height', 18);
-    halo.setAttribute('rx', 3); halo.setAttribute('fill', resolveVar('var(--paper-raised)'));
-    halo.setAttribute('fill-opacity', '0.92');
-    warnLayer.appendChild(halo);
-
-    const warnLabel = document.createElementNS(ns,'text');
-    warnLabel.setAttribute('x', warnX); warnLabel.setAttribute('y', warnY);
-    warnLabel.setAttribute('font-size','11.5'); warnLabel.setAttribute('font-weight','700');
-    warnLabel.setAttribute('fill', resolveVar('var(--warn)'));
-    warnLabel.textContent = warnText;
-    warnLayer.appendChild(warnLabel);
-  }
-
-  svg.appendChild(overlayLayer);
-  svg.appendChild(ribbonLayer);
-  svg.appendChild(nodeLayer);
-  svg.appendChild(warnLayer);
-  return svg;
+  const isConstantCol = c=> new Set(data.map(r=> String(r[c] === null || r[c] === undefined ? '' : r[c]).trim())).size <= 1;
+  // A named Amount column with no negatives at all lists spending as positive numbers.
+  const positiveOnly = !!header && debitIdx < 0 && amountIdx >= 0 && data.every(r=>{ const v = numOf(r[amountIdx]); return isNaN(v) || v >= 0; });
+  const out = [];
+  data.forEach((row, i)=>{
+    let amt = 0;
+    if(debitIdx >= 0 && row[debitIdx] !== '') amt = Math.abs(numOf(row[debitIdx]) || 0);
+    else if(amountIdx !== null && amountIdx >= 0){ const v = numOf(row[amountIdx]); if(!isNaN(v)){ if(v < 0) amt = -v; else if(positiveOnly) amt = v; } }
+    if(!(amt > 0)) return;          // credits and deposits aren't spending
+    let desc;
+    if(descIdx !== null && descIdx >= 0) desc = String(row[descIdx]||'').trim();
+    else desc = row.map((v,ci)=> (ci === dateIdx || ci === amountIdx || isConstantCol(ci)) ? null : (String(v === null || v === undefined ? '' : v).trim() || null)).filter(Boolean).join(' ').replace(/\s+/g,' ').trim();
+    out.push({ desc: (desc || ('Transaction '+(i+1))).slice(0,200), amount: round2(amt), date: dateIdx >= 0 ? cellDate(row[dateIdx]) : '' });
+  });
+  return out;
 }
-
-function flowHighlightSet(tree){
-  if(!flowExpandedId) return null;
-  const set = new Set(['income', flowExpandedId]);
-  const en = tree.expandedNode;
-  if(en) set.add(en.parent);
-  tree.col3.forEach(n=> set.add(n.id));
-  return set;
-}
-
-/* ============================= SETTINGS ============================= */
-
-function renderSettings(root){
-  root.innerHTML = `
-    <h2>Settings</h2>
-    <p class="lede">Manage the people in your household, the expense categories used across the ledger, and move data in and out as Excel files.</p>
-
-    <div class="block-head"><h3>Household</h3><span class="hint">Signed in as ${escapeHtml(session.user.email||'')}</span></div>
-    <p style="font-size:12.5px; color:var(--ink-soft); margin:0 0 6px;">Share this code so your partner can join and see the same ledger.</p>
-    <div class="invite-box"><code id="inviteCodeText">${escapeHtml(household.invite_code)}</code><button class="btn small ghost" id="copyInviteBtn">Copy</button><button class="btn small ghost" id="newInviteBtn" title="Replace this code. The old one stops working.">New code</button></div>
-    <div class="io-status" id="inviteStatus"></div>
-
-    <div class="field" style="max-width:360px; margin-top:16px;">
-      <label>Budget name</label>
-      <input type="text" id="budgetNameInput" value="${escapeHtml(household.name||'')}" placeholder="e.g. Smith Family Budget">
-    </div>
-
-    <button class="btn small ghost" id="loadSampleBtn" style="margin-top:14px;">Load sample data</button>
-
-    <div class="block-head" style="margin-top:32px;"><h3>Import &amp; export</h3><span class="hint">.xlsx files with Expenses, Income and Savings tabs</span></div>
-    <div class="io-grid">
-      <div class="io-card">
-        <h4>Blank template</h4>
-        <p>A spreadsheet with the right headers and columns, empty and ready for you or someone else to fill in.</p>
-        <button class="btn small ghost" id="exportTemplateBtn">Download blank template</button>
-      </div>
-      <div class="io-card">
-        <h4>Current data</h4>
-        <p>Every expense, earner and savings goal currently in the ledger, exported to Excel.</p>
-        <button class="btn small ghost" id="exportDataBtn">Download current data</button>
-      </div>
-      <div class="io-card">
-        <h4>Import from Excel</h4>
-        <p>Choose a filled-in template. Rows matching an existing item (by category + item, earner name, or goal name) update it; new rows are added.</p>
-        <input type="file" id="importFile" accept=".xlsx,.xls">
-      </div>
-    </div>
-    <div class="io-status" id="ioStatus"></div>
-
-    <div class="block-head" style="margin-top:32px;"><h3>Custom export</h3><span class="hint">Pick exactly what to include, in one formatted file</span></div>
-    <p style="font-size:12.5px; color:var(--ink-soft); margin:0 0 14px;">Every row keeps its internal ID, so the same expense, entry or scenario item can be traced consistently even across sheets.</p>
-    <div class="export-panel">
-      <div class="field" style="margin-bottom:14px;">
-        <label>File name</label>
-        <input type="text" id="exportNameInput" value="${escapeHtml(defaultExportName())}">
-      </div>
-      <div class="export-checks" id="exportChecks">
-        ${exportableSets().map(s=> `
-          <label class="export-check">
-            <input type="checkbox" value="${s.key}" checked>
-            <span>${escapeHtml(s.label)}</span>
-          </label>
-        `).join('')}
-      </div>
-      <button class="btn small" id="exportCustomBtn" style="margin-top:14px;">Export selected</button>
-    </div>
-    <div class="io-status" id="customExportStatus"></div>
-
-    <div class="block-head" style="margin-top:32px;"><h3>People</h3><span class="hint">Selectable under "Who" on each expense, alongside "All"</span></div>
-    <div id="userList"></div>
-    <div class="add-inline">
-      <input type="text" id="newUserInput" placeholder="Add a person, e.g. Sam">
-      <button class="btn small ghost" id="addUserBtn">+ Add person</button>
-    </div>
-
-    <div class="block-head" style="margin-top:32px;"><h3>Categories</h3><span class="hint">Also editable directly from the Expenses tab</span></div>
-    <div id="catList"></div>
-    <div class="add-inline">
-      <input type="text" id="newCatInput2" placeholder="Add a category, e.g. Childcare">
-      <button class="btn small ghost" id="addCatBtn2">+ Add category</button>
-    </div>
-
-    <div class="block-head" style="margin-top:32px;"><h3>Account</h3><span class="hint">Signed in as ${escapeHtml(session.user.email||'')}</span></div>
-    <div style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom:18px;">
-      <button class="btn small ghost" id="settingsSignOutBtn">Sign out</button>
-      <a class="btn small ghost" href="privacy.html" target="_blank" rel="noopener" data-public-page="privacy.html" style="text-decoration:none;">Privacy policy</a>
-    </div>
-    <div class="field" style="max-width:360px; margin-bottom:18px;">
-      <label for="idleSelect">Sign out automatically after inactivity</label>
-      <select id="idleSelect" style="width:100%; padding:8px 10px; border:1px solid var(--rule-strong); border-radius:3px; background:#fff;">
-        ${Array.from({length:12},(_,i)=>(i+1)*5).map(m=> `<option value="${m}" ${m===idleMinutes()?'selected':''}>${m} minutes${m===15?' (default)':''}</option>`).join('')}
-      </select>
-      <p style="font-size:12px; color:var(--ink-soft); margin:6px 0 0;">Applies to this device only.${biometricEnabled() ? ' With Face ID unlock on, the app locks instead of signing you out.' : ''}</p>
-    </div>
-    <div id="bioSetting" style="max-width:420px; margin-bottom:18px;"></div>
-    <div class="danger-zone">
-      <h4>Delete account</h4>
-      <p>Permanently deletes your sign-in and removes you from this household. If you're the only member, the household and all of its budget data are deleted too. If someone else is still a member, the household stays for them. This can't be undone.</p>
-      <div id="deleteStep1"><button class="btn small danger" id="deleteAccountBtn">Delete my account…</button></div>
-      <div id="deleteStep2" style="display:none;">
-        <p style="margin-bottom:8px;">Type <strong>DELETE</strong> to confirm.</p>
-        <div class="add-inline" style="max-width:360px; margin-top:0;">
-          <input type="text" id="deleteConfirmInput" autocomplete="off" autocapitalize="characters">
-          <button class="btn small danger" id="deleteConfirmBtn">Delete permanently</button>
-          <button class="btn small ghost" id="deleteCancelBtn">Cancel</button>
-        </div>
-        <div class="io-status" id="deleteStatus"></div>
-      </div>
-    </div>
-    <p style="font-size:11.5px; color:var(--ink-soft); margin:22px 0 0;">Money Manifest version ${APP_VERSION}</p>
-  `;
-
-  document.getElementById('settingsSignOutBtn').addEventListener('click', signOutEverywhere);
-  renderBioSetting();
-  document.getElementById('idleSelect').addEventListener('change', (e)=>{
-    try{ localStorage.setItem(IDLE_KEY, e.target.value); }catch(err){}
-    markActive(true);
-  });
-  document.getElementById('deleteAccountBtn').addEventListener('click', ()=>{
-    document.getElementById('deleteStep1').style.display='none';
-    document.getElementById('deleteStep2').style.display='';
-    document.getElementById('deleteConfirmInput').focus();
-  });
-  document.getElementById('deleteCancelBtn').addEventListener('click', ()=>{
-    document.getElementById('deleteStep2').style.display='none';
-    document.getElementById('deleteStep1').style.display='';
-    document.getElementById('deleteConfirmInput').value='';
-  });
-  document.getElementById('deleteConfirmBtn').addEventListener('click', deleteMyAccount);
-
-  document.getElementById('budgetNameInput').addEventListener('change', async (e)=>{
-    const newName = e.target.value.trim() || 'Our household';
-    state.budgetName = newName;
-    household.name = newName;
-    try{
-      const { error } = await sb.from('households').update({ name: newName }).eq('id', household.id);
-      if(error){ console.error('Could not update household name', error); alert('Could not save the new name — check your connection and try again.'); }
-    }catch(err){ console.error('Could not update household name', err); alert('Could not save the new name — check your connection and try again.'); }
-    const nameInput = document.getElementById('exportNameInput');
-    if(nameInput) nameInput.value = defaultExportName();
-  });
-
-  document.getElementById('exportTemplateBtn').addEventListener('click', ()=> exportWorkbook(false));
-  document.getElementById('exportDataBtn').addEventListener('click', ()=> exportWorkbook(true));
-  document.getElementById('importFile').addEventListener('change', (ev)=>{
-    const file = ev.target.files[0];
-    if(file) importWorkbook(file);
-    ev.target.value = '';
-  });
-
-  document.getElementById('exportCustomBtn').addEventListener('click', ()=>{
-    const selected = [...document.querySelectorAll('#exportChecks input:checked')].map(c=>c.value);
-    const name = document.getElementById('exportNameInput').value.trim() || defaultExportName();
-    exportCustomWorkbook(selected, name);
-  });
-
-  document.getElementById('loadSampleBtn').addEventListener('click', loadSampleData);
-  document.getElementById('newInviteBtn').addEventListener('click', async ()=>{
-    if(!confirm('Create a new invite code? The current code will stop working. People already in your household stay in it.')) return;
-    const status = document.getElementById('inviteStatus');
-    const { data, error } = await sb.rpc('regenerate_invite_code', { p_household: household.id });
-    if(error || !data){
-      status.textContent = householdRpcError(error, 'Could not create a new code. Please try again.');
-      status.className = 'io-status show err';
-      return;
-    }
-    household.invite_code = data;
-    document.getElementById('inviteCodeText').textContent = data;
-    status.textContent = 'New invite code created. The old one no longer works.';
-    status.className = 'io-status show ok';
-  });
-  document.getElementById('copyInviteBtn').addEventListener('click', ()=>{
-    const btn = document.getElementById('copyInviteBtn');
-    navigator.clipboard.writeText(household.invite_code).then(()=>{
-      btn.textContent = 'Copied!';
-      setTimeout(()=>{ btn.textContent = 'Copy'; }, 1500);
-    }).catch(err=>{
-      // Clipboard access can fail silently (browser permissions, non-HTTPS context) —
-      // fall back to visibly showing the code so the user can select/copy it manually.
-      console.error('Clipboard write failed', err);
-      btn.textContent = 'Copy failed — code shown above';
-      setTimeout(()=>{ btn.textContent = 'Copy'; }, 2500);
-    });
-  });
-
-  const userList = document.getElementById('userList');
-  state.users.forEach((u,i)=>{
-    const count = state.expenses.filter(e=> e.person===u).length;
-    const hasOverride = !!state.personColors[u];
-    const hex = hasOverride ? state.personColors[u] : rgbToHex(colorForPerson(u,i));
-    const row = document.createElement('div');
-    row.className = 'settings-row cat-row';
-    row.innerHTML = `
-      <input type="color" value="${hex}" data-color-for="${escapeHtml(u)}" title="Pick a color for ${escapeHtml(u)}">
-      <input type="text" value="${escapeHtml(u)}" data-old="${escapeHtml(u)}">
-      <span class="count">${count} expense${count===1?'':'s'}</span>
-      ${hasOverride ? `<button class="reset-color" data-resetusercolor="${escapeHtml(u)}" title="Reset to default color">reset</button>` : '<span></span>'}
-      <button class="icon-btn" data-deluser="${escapeHtml(u)}" title="Remove">✕</button>
-    `;
-    userList.appendChild(row);
-  });
-  if(state.users.length===0) userList.innerHTML = '<div class="empty">No people added yet — the "Who" field will just offer "All".</div>';
-
-  userList.querySelectorAll('input[type=text]').forEach(inp=>{
-    inp.addEventListener('change', ()=> renameUser(inp.dataset.old, inp.value.trim()));
-  });
-  userList.querySelectorAll('input[type=color]').forEach(inp=>{
-    inp.addEventListener('input', ()=> setPersonColor(inp.dataset.colorFor, inp.value));
-  });
-  userList.querySelectorAll('[data-resetusercolor]').forEach(btn=>{
-    btn.addEventListener('click', ()=> resetPersonColor(btn.dataset.resetusercolor));
-  });
-  userList.querySelectorAll('[data-deluser]').forEach(btn=>{
-    btn.addEventListener('click', ()=> deleteUser(btn.dataset.deluser));
-  });
-  document.getElementById('addUserBtn').addEventListener('click', ()=>{
-    const input = document.getElementById('newUserInput');
-    const name = input.value.trim();
-    if(!name) return;
-    addUser(name);
-  });
-
-  const catList = document.getElementById('catList');
-  allCategories().forEach(cat=>{
-    const count = state.expenses.filter(e=> (e.category||'').toUpperCase()===cat).length;
-    const hasOverride = !!state.categoryColors[cat];
-    const hex = hasOverride ? state.categoryColors[cat] : rgbToHex(resolveVar(colorFor(cat)));
-    const row = document.createElement('div');
-    row.className = 'settings-row cat-row';
-    row.innerHTML = `
-      <input type="color" value="${hex}" data-color-for="${escapeHtml(cat)}" title="Pick a color for ${escapeHtml(titleCase(cat))}">
-      <input type="text" value="${escapeHtml(titleCase(cat))}" data-old="${escapeHtml(cat)}">
-      <span class="count">${count} expense${count===1?'':'s'}</span>
-      ${hasOverride ? `<button class="reset-color" data-resetcolor="${escapeHtml(cat)}" title="Reset to default color">reset</button>` : '<span></span>'}
-      <button class="icon-btn" data-delcat="${escapeHtml(cat)}" title="Remove">✕</button>
-    `;
-    catList.appendChild(row);
-  });
-  if(allCategories().length===0) catList.innerHTML = '<div class="empty">No categories yet.</div>';
-
-  catList.querySelectorAll('input[type=text]').forEach(inp=>{
-    inp.addEventListener('change', ()=> renameCategory(inp.dataset.old, inp.value.trim()));
-  });
-  catList.querySelectorAll('input[type=color]').forEach(inp=>{
-    inp.addEventListener('input', ()=> setCategoryColor(inp.dataset.colorFor, inp.value));
-  });
-  catList.querySelectorAll('[data-resetcolor]').forEach(btn=>{
-    btn.addEventListener('click', ()=> resetCategoryColor(btn.dataset.resetcolor));
-  });
-  catList.querySelectorAll('[data-delcat]').forEach(btn=>{
-    btn.addEventListener('click', ()=> deleteCategory(btn.dataset.delcat));
-  });
-  document.getElementById('addCatBtn2').addEventListener('click', ()=>{
-    const input = document.getElementById('newCatInput2');
-    const name = input.value.trim();
-    if(!name) return;
-    addCategory(name);
-  });
-}
-
-function addUser(name){
-  if(!state.users.includes(name)) state.users.push(name);
-  saveState(); render();
-}
-function renameUser(oldName, newName){
-  if(!newName || newName===oldName){ render(); return; }
-  state.users = state.users.map(u=> u===oldName ? newName : u);
-  state.expenses.forEach(e=>{ if(e.person===oldName) e.person = newName; });
-  state.savings.buckets.forEach(b=>{
-    if(b.split && b.split[oldName]!==undefined){ b.split[newName] = b.split[oldName]; delete b.split[oldName]; }
-  });
-  if(state.personColors[oldName] && !state.personColors[newName]){
-    state.personColors[newName] = state.personColors[oldName];
-    delete state.personColors[oldName];
-  }
-  saveState(); render();
-}
-function deleteUser(name){
-  state.users = state.users.filter(u=> u!==name);
-  state.expenses.forEach(e=>{ if(e.person===name) e.person = 'All'; });
-  // Drop them from any savings split; the remaining people's shares are left as they
-  // were, and the goal shows a warning until they add back up to 100%.
-  state.savings.buckets.forEach(b=>{ if(b.split) delete b.split[name]; });
-  delete state.personColors[name];
-  saveState(); render();
-}
-function setPersonColor(name, hex){
-  state.personColors[name] = hex;
-  saveState(); render();
-}
-function resetPersonColor(name){
-  delete state.personColors[name];
-  saveState(); render();
-}
-
-/* ============================= INIT ============================= */
-
-document.querySelectorAll('.tab').forEach(tab=>{
-  tab.addEventListener('click', ()=> setView(tab.dataset.view));
-});
-
-document.getElementById('signOutBtn').addEventListener('click', signOutEverywhere);
-
-// In the iPhone app, a link that opens a new window would pass the app's internal
-// capacitor:// address to iOS, which offers to open some other Capacitor-built app.
-// Route those links through the in-app browser sheet instead.
-document.addEventListener('click', (ev)=>{
-  if(!isNativeApp()) return;
-  const a = ev.target.closest && ev.target.closest('a[href]');
-  if(!a) return;
-  const page = a.getAttribute('data-public-page');
-  let url = null;
-  if(page) url = new URL(page, PUBLIC_SITE_URL).href;
-  else if(/^https?:/i.test(a.href) && (a.target === '_blank' || new URL(a.href).origin !== location.origin)) url = a.href;
-  else if(a.target === '_blank') url = new URL(a.getAttribute('href'), PUBLIC_SITE_URL).href;
-  if(!url) return;
-  ev.preventDefault();
-  const Browser = nativePlugin('Browser');
-  if(Browser) Browser.open({ url, presentationStyle:'popover' });
-}, true);
-// The phone menu-bar icon sits right next to the tabs, so confirm before signing out.
-document.getElementById('railSignOutBtn').addEventListener('click', ()=>{
-  if(confirm('Sign out of Money Manifest?')) signOutEverywhere();
-});
-document.querySelector('.rail-brand').addEventListener('click', ()=> setView('home'));
-
-function loadSampleData(){
-  if(!confirm('Load the sample household into your ledger? This adds demo expenses, income and savings goals.')) return;
-  state.expenses = state.expenses.concat(JSON.parse(JSON.stringify(DEFAULT_EXPENSES)).map(e=> ({...e, id: uuid()})));
-  state.income.earners = state.income.earners.concat(JSON.parse(JSON.stringify(DEFAULT_INCOME)).earners.map(p=> ({...p, id: uuid()})));
-  state.savings.buckets = state.savings.buckets.concat(JSON.parse(JSON.stringify(DEFAULT_SAVINGS)).buckets.map(b=> ({...b, id: uuid()})));
-  DEFAULT_USERS.forEach(u=>{ if(!state.users.includes(u)) state.users.push(u); });
-  DEFAULT_CATEGORIES.forEach(c=>{ if(!state.categories.includes(c)) state.categories.push(c); });
-  saveState(); render();
-}
-
-async function renderBioSetting(){
-  const wrap = document.getElementById('bioSetting');
-  if(!wrap) return;
-  if(!isNativeApp()){
-    wrap.innerHTML = `<p style="font-size:12px; color:var(--ink-soft); margin:0;">Face ID unlock is available in the iPhone app.</p>`;
-    return;
-  }
-  const info = await biometricInfo();
-  if(!document.getElementById('bioSetting')) return;   // Settings closed while checking
-  if(!info.available){
-    wrap.innerHTML = `<p style="font-size:12px; color:var(--ink-soft); margin:0;">Set up Face ID or a passcode in your phone's Settings to unlock Money Manifest with it.</p>`;
-    return;
-  }
-  const label = biometryLabel(info.type), on = biometricEnabled();
-  wrap.innerHTML = `
-    <label class="export-check" style="font-size:13.5px; font-weight:600;">
-      <input type="checkbox" id="bioToggle" ${on?'checked':''}> Unlock with ${escapeHtml(label)}
-    </label>
-    <p style="font-size:12px; color:var(--ink-soft); margin:4px 0 0 23px;">Asks for ${escapeHtml(label)} when you open the app, and locks the app after inactivity instead of signing you out.</p>
-    <div class="io-status" id="bioStatus"></div>`;
-  document.getElementById('bioToggle').addEventListener('change', async (e)=>{
-    const status = document.getElementById('bioStatus');
-    if(e.target.checked){
-      // Make sure it actually works on this phone before relying on it.
-      const r = await verifyBiometric('Turn on ' + label + ' for Money Manifest');
-      if(!r.ok){
-        e.target.checked = false;
-        if(!r.cancelled){ status.textContent = label + ' didn\'t work, so it hasn\'t been turned on.'; status.className = 'io-status show err'; }
-        return;
-      }
-      try{ localStorage.setItem(BIO_KEY, '1'); }catch(err){}
-      appUnlocked = true;
-    } else {
-      try{ localStorage.removeItem(BIO_KEY); }catch(err){}
-    }
+function importBankStatement(file){
+  if(typeof XLSX === 'undefined') return noXlsx();
+  const reader = new FileReader();
+  reader.onerror = ()=> toast('Couldn\'t read that file.');
+  reader.onload = ev=>{
+    let wb;
+    try{ wb = XLSX.read(new Uint8Array(ev.target.result), { type:'array', raw:/\.csv$/i.test(file.name) }); }
+    catch(e){ return toast('That doesn\'t look like a bank export.'); }
+    const entries = parseBankWorkbook(wb);
+    if(!entries.length) return toast('No spending found. This works best with Date, Description and Amount (or Debit) columns.');
+    if(!CATS.UNSORTED) CATS.UNSORTED = defaultCatColor('UNSORTED');
+    entries.forEach(en=> S.actuals.push({ id:uid(), c:'UNSORTED', item:en.desc, a:en.amount, date:en.date || TODAY, loc:'', tags:[], files:[] }));
+    const latest = entries.map(e=> e.date).filter(Boolean).sort().pop();
+    if(latest) S.month = latest.slice(0,7) >= TODAY.slice(0,7) ? '' : latest.slice(0,7);
     render();
-  });
+    toast(`Imported ${plural(entries.length,'transaction')} as Unsorted. Assign a category to each one.`);
+  };
+  reader.readAsArrayBuffer(file);
 }
 
+/* ---------- Sample household (Settings → Load sample data): adds, never replaces ---------- */
+function loadSampleData(){
+  const B = (c,n,p,f,a)=> ({ id:uid(), c, n, p, f, a, acc:'', done:false });
+  const people = ['Alex','Sam'];
+  people.forEach(p=>{ if(!S.people.some(x=> x.n === p)) S.people.push({ n:p, c:null }); });
+  DEFAULT_CATEGORIES.forEach(c=>{ if(!CATS[c]) CATS[c] = defaultCatColor(c); });
+  S.bills.push(
+    B('MORTGAGE / RENTAL','Mortgage','All','monthly',2600), B('BILLS','Electricity','All','monthly',180), B('BILLS','Internet','All','monthly',85),
+    B('BILLS','Water','All','monthly',90), B('CAR','Fuel','All','monthly',300), B('CAR','Registration','Alex','yearly',840),
+    B('INSURANCES','Home and contents','All','monthly',160), B('INSURANCES','Health cover','All','monthly',290), B('LOANS','Car loan','Sam','monthly',480),
+    B('SUBSCRIPTIONS','Streaming','All','monthly',36), B('SUBSCRIPTIONS','Phone - Alex','Alex','monthly',55), B('EXPENSES','Groceries','All','monthly',950),
+    B('YEARLY BILLS','Council rates','All','yearly',2000));
+  S.earners.push({ id:uid(), n:'Alex', f:'fortnightly', pay:2450 }, { id:uid(), n:'Sam', f:'monthly', pay:4300 });
+  S.buckets.push({ id:uid(), n:'Emergency fund', target:15000, start:8200, m:600, split:{} },
+                 { id:uid(), n:'Holiday', target:6000, start:2100, m:400, split:{ Alex:60, Sam:40 } });
+}
+
+// ---------- Two-step sign-in (authenticator app codes, Supabase MFA) ----------
+// Optional per person, switched on in Settings. Once on, every sign-in asks for the
+// 6-digit code, and the database only hands over budget data to sessions that entered it
+// (see two-step-signin.sql).
+async function needsMfaCode(){
+  try{
+    const { data, error } = await sb.auth.mfa.getAuthenticatorAssuranceLevel();
+    if(error) throw error;
+    return data && data.nextLevel === 'aal2' && data.currentLevel !== 'aal2';
+  }catch(e){
+    console.warn('Couldn\'t check two-step sign-in', e);
+    return false;
+  }
+}
+
+async function verifiedTotpFactor(){
+  const { data, error } = await sb.auth.mfa.listFactors();
+  if(error) throw error;
+  return ((data && data.totp) || []).find(f => f.status === 'verified') || null;
+}
+
+let mfaVerifying = false;
+function renderMfaChallenge(message){
+  gate(`
+    <div class="mark">Money Manifest</div>
+    <div class="sub">Two-step sign-in</div>
+    ${message ? `<div class="gate-error">${escapeHtml(message)}</div>` : ''}
+    <label class="gate-label" for="mfaCode">Enter the 6-digit code from your authenticator app</label>
+    <input class="gate-code" id="mfaCode" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" autofocus>
+    <button class="oauth-btn apple" id="btnMfaVerify">Verify</button>
+    <button class="oauth-btn" id="btnMfaSignOut">Sign out instead</button>
+    <button class="gate-link" id="btnMfaLost">Lost your authenticator?</button>
+  `);
+  const input = document.getElementById('mfaCode');
+  const go = ()=> submitMfaCode(input.value);
+  input.addEventListener('input', ()=>{ input.value = input.value.replace(/\D/g, '').slice(0, 6); if(input.value.length === 6) go(); });
+  input.addEventListener('keydown', e=>{ if(e.key === 'Enter') go(); });
+  document.getElementById('btnMfaVerify').addEventListener('click', go);
+  document.getElementById('btnMfaSignOut').addEventListener('click', signOutEverywhere);
+  document.getElementById('btnMfaLost').addEventListener('click', ()=> renderMfaLost(''));
+  setTimeout(()=> input.focus(), 50);
+}
+
+// ---- Lost authenticator: a recovery code, or a reset approved by another household member ----
+async function mfaResetInfo(){
+  try{ const { data, error } = await sb.rpc('mfa_reset_info'); if(error) throw error; return data || {}; }
+  catch(e){ return { unavailable:true }; }
+}
+async function renderMfaLost(message, isError){
+  renderLoading('Checking your options…');
+  const info = await mfaResetInfo();
+  const r = info.request;
+  const when = s=> new Date(s).toLocaleString('en-AU', { weekday:'short', day:'numeric', month:'short', hour:'numeric', minute:'2-digit' });
+  let reqHtml = '';
+  if(r){
+    const ready = new Date(r.ready_at) <= new Date();
+    reqHtml = `<div class="gate-status">${r.declined_at ? `Your reset request from ${escapeHtml(when(r.created_at))} was declined.`
+      : !r.approved_at ? `You asked for a reset on ${escapeHtml(when(r.created_at))}. Waiting for another household member to approve it in their app.`
+      : ready ? 'Your reset has been approved. You can finish it now.'
+      : `Approved. For safety, you can finish the reset from ${escapeHtml(when(r.ready_at))}.`}</div>
+      ${r.approved_at && !r.declined_at ? `<button class="oauth-btn apple" id="btnResetFinish"${ready?'':' disabled'}>Finish the reset</button>` : ''}
+      <button class="oauth-btn" id="btnResetCancel">${r.declined_at ? 'Clear this request' : 'Cancel the request'}</button>`;
+  } else if(info.available){
+    reqHtml = `<button class="oauth-btn" id="btnResetAsk">Ask a household member to approve</button>
+      <div class="gate-note" style="margin-top:4px">They approve it in their app after checking it's really you. You can finish 24 hours after asking.</div>`;
+  }
+  gate(`
+    <div class="mark">Money Manifest</div>
+    <div class="sub">Lost your authenticator?</div>
+    ${message ? `<div class="${isError ? 'gate-error' : 'gate-status'}">${escapeHtml(message)}</div>` : ''}
+    ${info.unavailable ? `<div class="gate-status">Recovery isn't set up for this app yet. Whoever manages the app's Supabase project can reset two-step sign-in for your account.</div>` : `
+    <label class="gate-label" for="recCode">Enter one of your recovery codes</label>
+    <input class="gate-code wide" id="recCode" type="text" maxlength="12" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX">
+    <button class="oauth-btn apple" id="btnRecUse">Use recovery code</button>
+    ${reqHtml ? `<div class="gate-recover">${reqHtml}</div>` : ''}`}
+    <button class="gate-link" id="btnRecBack">Back to the code screen</button>
+  `);
+  const $g = id=> document.getElementById(id);
+  $g('btnRecBack').addEventListener('click', ()=> renderMfaChallenge(''));
+  if(info.unavailable) return;
+  const use = async ()=>{
+    const code = $g('recCode').value.trim();
+    if(code.replace(/[^A-Za-z0-9]/g,'').length < 8) return renderMfaLost('Recovery codes are 8 letters and numbers, like ABCD-2345.', true);
+    $g('btnRecUse').disabled = true;
+    const { data, error } = await sb.rpc('redeem_recovery_code', { p_code: code });
+    if(error) return renderMfaLost('Couldn\'t check the code: ' + error.message, true);
+    if(data === 'ok' || data === 'not_needed') return finishMfaReset();
+    renderMfaLost(data === 'locked' ? 'Too many wrong codes. Try again in 15 minutes.'
+      : data === 'no_codes' ? 'There are no recovery codes for this account. Ask a household member instead, if you can.'
+      : 'That code didn\'t work, or it\'s already been used.', true);
+  };
+  $g('btnRecUse').addEventListener('click', use);
+  $g('recCode').addEventListener('keydown', e=>{ if(e.key === 'Enter') use(); });
+  if($g('btnResetAsk')) $g('btnResetAsk').addEventListener('click', async ()=>{
+    const { error } = await sb.rpc('request_mfa_reset');
+    renderMfaLost(error ? error.message : 'Request sent. Ask a household member to open Money Manifest and approve it.', !!error);
+  });
+  if($g('btnResetCancel')) $g('btnResetCancel').addEventListener('click', async ()=>{
+    await sb.rpc('cancel_mfa_reset'); renderMfaLost('');
+  });
+  if($g('btnResetFinish')) $g('btnResetFinish').addEventListener('click', async ()=>{
+    const { data, error } = await sb.rpc('complete_mfa_reset');
+    if(error) return renderMfaLost('Couldn\'t finish the reset: ' + error.message, true);
+    if(data === 'ok') return finishMfaReset();
+    renderMfaLost(data === 'too_soon' ? 'Not yet: the 24-hour wait isn\'t over.' : data === 'declined' ? 'The request was declined.' : 'The request isn\'t approved yet.', true);
+  });
+}
+// Your authenticators have been removed: refresh the session and open the app.
+async function finishMfaReset(){
+  try{ await sb.auth.refreshSession(); }catch(e){}
+  try{ const { data } = await sb.auth.getSession(); if(data && data.session) session = data.session; }catch(e){}
+  S.mfaJustReset = true;
+  boot();
+}
+
+async function submitMfaCode(raw){
+  const code = String(raw || '').replace(/\D/g, '');
+  if(code.length !== 6){ renderMfaChallenge('Enter all 6 digits.'); return; }
+  if(mfaVerifying) return;
+  mfaVerifying = true;
+  const btn = document.getElementById('btnMfaVerify');
+  if(btn){ btn.disabled = true; btn.textContent = 'Checking…'; }
+  try{
+    const factor = await verifiedTotpFactor();
+    if(!factor){ mfaVerifying = false; boot(); return; }
+    const { error } = await sb.auth.mfa.challengeAndVerify({ factorId: factor.id, code });
+    mfaVerifying = false;
+    if(error){ renderMfaChallenge('That code didn\'t work. Codes change every 30 seconds; try the current one.'); return; }
+    const { data } = await sb.auth.getSession();
+    if(data && data.session) session = data.session;
+    boot();
+  }catch(e){
+    mfaVerifying = false;
+    renderMfaChallenge('Couldn\'t check the code: ' + (e.message || e));
+  }
+}
+
+// Face ID or Touch ID, whichever this device has (iPhone Duo, iPads with a Touch ID
+// button and Macs with Touch ID keyboards use Touch ID). Looked up once at start-up.
+async function loadBioInfo(){
+  const info = await biometricInfo();
+  S.bio = { available: !!info.available, type: info.type, label: biometryLabel(info.type) };
+}
+let bioBusy = false;
+async function toggleBiometric(){
+  if(bioBusy) return;
+  const label = S.bio.label;
+  if(biometricEnabled()){
+    try{ localStorage.removeItem(BIO_KEY); }catch(e){}
+    render(); return toast(label + ' unlock is off on this device.');
+  }
+  bioBusy = true;
+  // Make sure it actually works on this device before relying on it.
+  const r = await verifyBiometric('Turn on ' + label + ' for Money Manifest');
+  bioBusy = false;
+  if(!r.ok){ if(!r.cancelled) toast(label + ' didn\'t work, so it hasn\'t been turned on.'); return render(); }
+  try{ localStorage.setItem(BIO_KEY, '1'); }catch(e){}
+  appUnlocked = true;
+  render(); toast(label + ' unlock is on for this device.');
+}
+let widgetBusy = false;
+async function toggleWidgetFavourites(){
+  if(widgetBusy || !window.MMWidgets || !MMWidgets.available()) return;
+  widgetBusy = true;
+  try{
+    if(S.widgetOn){ await MMWidgets.disable(sb); S.widgetOn = false; toast('Widget favourites turned off on this device.'); }
+    else {
+      const label = /iPad/.test(navigator.userAgent) ? 'iPad' : /Macintosh/.test(navigator.userAgent) ? 'Mac' : 'iPhone';
+      await MMWidgets.enable(sb, household.id, label); S.widgetOn = true; syncWidgets();
+      toast('Widgets can now log favourites on this device.');
+    }
+  }catch(e){
+    console.error(e);
+    toast('Couldn\'t change that: ' + ((e && e.message) || e) + (/create_widget_key/.test(String(e && e.message)) ? ' Run widget-favourites.sql.' : ''));
+  }
+  widgetBusy = false; render();
+}
 function currentProvider(){
   try{ return (session && session.user && session.user.app_metadata && session.user.app_metadata.provider) || ''; }catch(e){ return ''; }
 }
@@ -3774,29 +2099,37 @@ function rememberProviderForSignInScreen(provider){
 
 async function signOutEverywhere(){
   const provider = currentProvider();
+  // Signing out on purpose also stops this device's widgets from logging to the household.
+  if(window.MMWidgets && MMWidgets.available()){ try{ await MMWidgets.disable(sb); await MMWidgets.clear(); }catch(e){} }
   if(realtimeChannel) sb.removeChannel(realtimeChannel);
   await sb.auth.signOut();
   rememberProviderForSignInScreen(provider);
   window.location.reload();
 }
 
-async function deleteMyAccount(){
-  const input = document.getElementById('deleteConfirmInput');
-  const status = document.getElementById('deleteStatus');
-  const btn = document.getElementById('deleteConfirmBtn');
-  const show = (msg, isErr)=>{ status.textContent = msg; status.className = 'io-status show ' + (isErr?'err':'ok'); };
-  if(input.value.trim().toUpperCase() !== 'DELETE'){ show('Type DELETE to confirm.', true); return; }
-  btn.disabled = true; show('Deleting…', false);
-  // Deleting a sign-in needs elevated rights the browser key doesn't have, so this
-  // calls a database function (delete_my_account, in schema.sql) that runs with
-  // those rights but can only ever act on the signed-in user's own account.
+async function deleteMyAccount(btn){
+  if(btn) btn.disabled = true;
+  toast('Deleting…');
+  // If you're the household's last member, its data goes with your account, so its
+  // attachments are removed first, while you can still reach them. If someone else is
+  // still a member, the attachments stay for them.
+  try{
+    const { count } = await sb.from('household_members').select('user_id', { count:'exact', head:true }).eq('household_id', household.id);
+    if(count === 1){
+      const paths = S.actuals.flatMap(a=> (a.files||[]).map(f=> f.path)).filter(Boolean);
+      for(let i=0; i<paths.length; i+=100) await sb.storage.from('attachments').remove(paths.slice(i, i+100));
+    }
+  }catch(e){ console.warn('Attachments not removed', e); }
+  // Deleting a sign-in needs rights the browser key doesn't have, so this calls a database
+  // function (delete_my_account) that can only ever act on the signed-in user's own account.
   const { error } = await sb.rpc('delete_my_account');
   if(error){
     console.error('Account deletion failed', error);
-    btn.disabled = false;
-    show('Could not delete your account: ' + error.message, true);
+    if(btn) btn.disabled = false;
+    toast('Couldn\'t delete your account: ' + error.message);
     return;
   }
+  if(window.MMWidgets && MMWidgets.available()){ try{ await MMWidgets.disable(null); await MMWidgets.clear(); }catch(e){} }
   if(realtimeChannel) sb.removeChannel(realtimeChannel);
   try{ localStorage.removeItem(BIO_KEY); }catch(e){}
   try{ await sb.auth.signOut(); }catch(e){ /* the session's user no longer exists */ }
@@ -3835,7 +2168,7 @@ async function biometricInfo(){
 }
 function biometryLabel(type){
   // Plugin's BiometryType: 1 Touch ID, 2 Face ID, 3 fingerprint, 7 device passcode
-  return type===2 ? 'Face ID' : type===1 ? 'Touch ID' : type===3 ? 'fingerprint' : type===7 ? 'your passcode' : 'Face ID';
+  return type===2 ? 'Face ID' : type===1 ? 'Touch ID' : type===3 ? 'fingerprint' : type===4 ? 'face unlock' : type===7 ? 'your passcode' : 'Face ID or Touch ID';
 }
 async function verifyBiometric(reason){
   const p = biometricPlugin();
@@ -3853,7 +2186,8 @@ async function verifyBiometric(reason){
 
 function renderLockScreen(message){
   document.getElementById('appRoot').style.display = 'none';
-  document.getElementById('views').innerHTML = '';   // nothing left visible behind the lock
+  document.getElementById('app').innerHTML = '';   // nothing left visible behind the lock
+  document.body.classList.remove('sheeton','menu','drawer','ppon');
   hideIdleWarning();
   gate(`
     <div class="mark">Money Manifest</div>
@@ -3873,9 +2207,9 @@ async function attemptUnlock(){
   unlockInProgress = true;
   const info = await biometricInfo();
   if(!info.available){
-    // Face ID was turned off or removed on the phone since this was enabled.
+    // Face ID or Touch ID was turned off or removed on the device since this was enabled.
     unlockInProgress = false;
-    renderLockScreen('Face ID isn\'t available on this phone any more. Sign out and sign in again to continue.');
+    renderLockScreen(biometryLabel(info.type) + ' isn\'t available on this device any more. Sign out and sign in again to continue.');
     return;
   }
   const r = await verifyBiometric('Unlock Money Manifest');
@@ -3891,6 +2225,7 @@ async function attemptUnlock(){
     document.getElementById('gateRoot').innerHTML = '';
     document.getElementById('appRoot').style.display = '';
     render();
+    runPendingLink();
   } else {
     boot();
   }
@@ -3963,7 +2298,7 @@ function checkIdle(){
 }
 ['pointerdown','keydown','wheel','touchstart'].forEach(ev=>
   window.addEventListener(ev, ()=>{ if(session && !document.getElementById('idleWarning')) markActive(); }, { capture:true, passive:true }));
-document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState === 'visible') checkIdle(); });
+document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState === 'visible'){ const was = TODAY; refreshToday(); checkIdle(); if(was !== TODAY && ledgerLoaded) render(); } });
 setInterval(checkIdle, 15000);
 
 let bootedUserId = null;
@@ -3975,9 +2310,20 @@ async function boot(){
   // Reopened after being away longer than the timeout: sign out instead of loading data.
   if(idleExpired()){ idleSignOut(); return; }
   markActive(true);
+  // Two-step sign-in: if this account has an authenticator app set up and this session
+  // hasn't entered a code yet, ask for it before loading anything. (The database refuses
+  // the budget data to such a session anyway; this just shows the right screen.)
+  if(await needsMfaCode()){ renderMfaChallenge(''); return; }
   renderLoading('Setting up your ledger…');
   try{
-    if(!household) household = await findHousehold();
+    // Where you stand in your household (works before you can read any of its data).
+    const st = await householdStatus();
+    if(st){
+      if(!st.household_id){ household = null; renderOnboarding(); return; }
+      if(!st.approved){ renderPendingApproval(st); return; }
+      if(st.require_mfa && !st.has_factor){ renderRequiredMfaSetup(st, ''); return; }
+    }
+    if(!household || (st && household.id !== st.household_id)) household = await findHousehold();
     if(!household){ renderOnboarding(); return; }
     const { migrated } = await loadLedgerFromServer();
     subscribeRealtime();
@@ -3985,9 +2331,21 @@ async function boot(){
     ledgerLoaded = true;
     document.getElementById('gateRoot').innerHTML = '';
     document.getElementById('appRoot').style.display = '';
-    const badge = document.getElementById('whoBadge');
-    if(badge) badge.textContent = session.user.email || '';
+    await Promise.all([loadBioInfo(), checkReceiptSupport(),
+      (window.MMWidgets && MMWidgets.available() ? MMWidgets.enabled().then(v=> S.widgetOn = v) : Promise.resolve())]);
+    if(S.view === 'setup') loadMfaState();
     render();
+    syncWidgets();
+    addPendingWidgetEntries();
+    runPendingLink();
+    loadResets(true);
+    loadHouseholdExtras(true);
+    if(S.mfaShowCodesOnStart){
+      // Just set up two-step sign-in because the household requires it: show recovery codes.
+      S.mfaShowCodesOnStart = false; go('setup');
+      await loadMfaState();
+      if(S.mfa.state === 'on' && S.mfa.left !== null){ await makeRecoveryCodes(); const el = document.getElementById('set-account'); if(el) el.scrollIntoView({ block:'start' }); }
+    }
   }catch(err){
     console.error(err);
     bootedUserId = null; // let a later sign-in event retry the setup
@@ -3995,11 +2353,83 @@ async function boot(){
   }
 }
 
+// ---- Household status: waiting for approval, or required two-step sign-in ----
+async function householdStatus(){
+  try{ const { data, error } = await sb.rpc('my_household_status'); if(error) return null; return data || {}; }
+  catch(e){ return null; }   // database not updated yet: carry on as before
+}
+function renderPendingApproval(st){
+  gate(`
+    <div class="mark">Money Manifest</div>
+    <div class="sub">Waiting for approval</div>
+    <div class="gate-status">You've asked to join <b>${escapeHtml(st.name || 'the household')}</b>. Ask someone already in it to open Money Manifest and approve you (it shows on their Home screen and in Settings). Then tap Check again.</div>
+    <button class="oauth-btn apple" id="btnPendCheck">Check again</button>
+    <button class="oauth-btn" id="btnPendLeave">Cancel my request</button>
+    <button class="gate-link" id="btnPendOut">Sign out</button>
+  `);
+  document.getElementById('btnPendCheck').addEventListener('click', ()=>{ household = null; boot(); });
+  document.getElementById('btnPendLeave').addEventListener('click', async ()=>{ await sb.rpc('leave_pending_household'); household = null; boot(); });
+  document.getElementById('btnPendOut').addEventListener('click', signOutEverywhere);
+}
+// The household requires two-step sign-in and this person hasn't set it up yet.
+let reqEnrol = null;
+async function renderRequiredMfaSetup(st, message){
+  if(!reqEnrol){
+    renderLoading('Preparing two-step sign-in…');
+    try{
+      const { data: list } = await sb.auth.mfa.listFactors();
+      for(const f of ((list && list.all) || []).filter(f=> f.factor_type === 'totp' && f.status !== 'verified')) await sb.auth.mfa.unenroll({ factorId: f.id });
+      const { data, error } = await sb.auth.mfa.enroll({ factorType:'totp', friendlyName:'Authenticator app', issuer:'Money Manifest' });
+      if(error) throw error;
+      reqEnrol = data;
+    }catch(e){ renderLogin('Couldn\'t start two-step sign-in set-up: ' + (e.message || e)); return; }
+  }
+  gate(`
+    <div class="mark">Money Manifest</div>
+    <div class="sub">Two-step sign-in is required</div>
+    ${message ? `<div class="gate-error">${escapeHtml(message)}</div>` : ''}
+    <div class="gate-status">${escapeHtml(st.name || 'Your household')} asks everyone to use two-step sign-in. Scan this code with an authenticator app (the Passwords app, Google Authenticator or 1Password), then enter the 6-digit code it shows.</div>
+    <div class="mfa-qr" style="margin:0 auto 10px"><img id="reqQr" alt="QR code for your authenticator app"></div>
+    <p class="gate-note" style="margin:0 0 10px">Can't scan? Key: <code class="mfa-secret" id="reqSecret"></code></p>
+    <input class="gate-code" id="reqCode" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code">
+    <button class="oauth-btn apple" id="btnReqVerify">Turn on and continue</button>
+    <button class="gate-link" id="btnReqOut">Sign out</button>
+  `);
+  document.getElementById('reqQr').src = reqEnrol.totp.qr_code;
+  document.getElementById('reqSecret').textContent = reqEnrol.totp.secret;
+  document.getElementById('btnReqOut').addEventListener('click', signOutEverywhere);
+  const go = async ()=>{
+    const code = document.getElementById('reqCode').value.replace(/\D/g,'');
+    if(code.length !== 6) return renderRequiredMfaSetup(st, 'Enter all 6 digits.');
+    const r = await sb.auth.mfa.challengeAndVerify({ factorId: reqEnrol.id, code });
+    if(r.error) return renderRequiredMfaSetup(st, 'That code didn\'t work. Check the time on your device is set automatically, and try the current code.');
+    reqEnrol = null;
+    try{ const { data } = await sb.auth.getSession(); if(data && data.session) session = data.session; }catch(e){}
+    S.mfaShowCodesOnStart = true;
+    household = null; boot();
+  };
+  document.getElementById('btnReqVerify').addEventListener('click', go);
+  document.getElementById('reqCode').addEventListener('keydown', e=>{ if(e.key === 'Enter') go(); });
+}
+
+// A widget link that arrives before the ledger is open waits until it is.
+let pendingLink = null;
+function runPendingLink(){
+  if(!pendingLink || !ledgerLoaded || isLocked() || document.getElementById('appRoot').style.display === 'none') return;
+  const l = pendingLink; pendingLink = null;
+  if(l.action === 'scan'){ go('spend'); scanReceipt(); return; }
+  const c = normCat(l.category);
+  widgetQuick(CATS[c] ? c : '');
+}
+
 async function handleNativeAuthRedirect(){
   // Only relevant inside the iOS app (Capacitor with the App plugin installed).
   const AppPlugin = isNativeApp() ? nativePlugin('App') : null;
   if(!AppPlugin) return;
   AppPlugin.addListener('appUrlOpen', async ({ url })=>{
+    // Widget buttons open app.moneymanifest://quickadd?cat=… or ://scan
+    const link = window.MMWidgets ? MMWidgets.parseUrl(url) : null;
+    if(link){ pendingLink = link; runPendingLink(); return; }
     if(!url || !url.includes('auth-callback')) return;
     const Browser = nativePlugin('Browser');
     try{ if(Browser) await Browser.close(); }catch(e){ /* sheet may already be closed */ }
