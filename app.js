@@ -38,7 +38,7 @@ if(window.top !== window.self){
 const CFG = window.MM_CONFIG || {};
 const SUPABASE_URL = String(CFG.SUPABASE_URL || '');
 const SUPABASE_PUBLISHABLE_KEY = String(CFG.SUPABASE_PUBLISHABLE_KEY || '');
-const APP_VERSION = '2026.12.14';
+const APP_VERSION = '2026.12.16';
 
 // The public website. Inside the iPhone app, pages such as the privacy policy are opened
 // from here, because the app's own internal addresses can't be opened by iOS.
@@ -332,9 +332,9 @@ function showOnboardError(msg){
 
 /* ============================= SCREENS (from the approved prototype) ============================= */
 /* ---------- icons: thin 16px line drawings ---------- */
-const ICON={key:'M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7M4 7h8v6.5H4zM8 9.6v1.6',widgets:'M3 3h4.2v4.2H3zM8.8 3H13v4.2H8.8zM3 8.8h4.2V13H3zM8.8 8.8H13V13H8.8z',camera:'M2.5 5.5h2.6l1.1-1.6h3.6l1.1 1.6h2.6v7h-11zM8 7.2a2.1 2.1 0 1 0 0 4.2a2.1 2.1 0 1 0 0-4.2z',habits:'M2.5 13.5h11M3.5 11l3-3.2 2.4 1.8L13 4.5M10.5 4.5H13V7',edit:'M10.8 3.2l2 2L6 12H4v-2zM9.6 4.4l2 2',acct:'M2.5 6.5L8 3l5.5 3.5zM3.5 6.5v5M6 6.5v5M10 6.5v5M12.5 6.5v5M2.5 13h11',home:'M2.5 7.5L8 3l5.5 4.5V13a.5.5 0 0 1-.5.5H9.5V10h-3v3.5H3a.5.5 0 0 1-.5-.5z',map:'M8 2.5a5.5 5.5 0 1 0 5.5 5.5H8zM10 1.5v4.5h4.5A4.5 4.5 0 0 0 10 1.5z',bills:'M4 2.5h8v11l-1.6-1-1.2 1-1.2-1-1.2 1-1.2-1L4 13.5zM6 5.5h4M6 8h4M6 10.5h2.5',spend:'M2 4.5h12v7H2zM2 7h12M4.5 9.5h2.5',pay:'M2.5 5h10a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-10zM2.5 5l7.5-2v2M11 9h.5',save:'M8 2.5a5.5 5.5 0 1 0 0 11a5.5 5.5 0 1 0 0-11zM8 5.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5z',plan:'M2.5 13.5h11M3.5 8h2v4h-2zM7 5.5h2V12H7zM10.5 3h2v9h-2z',whatif:'M5 2.5v8M5 10.5a1.5 1.5 0 1 0 0 3a1.5 1.5 0 1 0 0-3M11 6a1.5 1.5 0 1 0 0-3a1.5 1.5 0 1 0 0 3M11 6c0 3-4 3-6 4.5',flow:'M2.5 8h3.5M6 8l2.5-3.5h5M6 8l2.5 3.5h5M12 3l1.5 1.5L12 6M12 10l1.5 1.5L12 13',setup:'M2.5 4.5h6M11 4.5h2.5M2.5 8h2M7 8h6.5M2.5 11.5h7.5M12.5 11.5h1M9.5 3v3M5.5 6.5v3M11 10v3',plus:'M8 3.5v9M3.5 8h9',minus:'M3.5 8h9',close:'M4 4l8 8M12 4l-8 8',check:'M3.5 8.5l3 3 6-6.5',back:'M10 3.5L5.5 8l4.5 4.5',down:'M8 2.5v8M4.5 7.5L8 11l3.5-3.5M3 13.5h10',up:'M8 11V3M4.5 6L8 2.5 11.5 6M3 13.5h10',panel:'M3.5 2.5h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1zM6 2.5v11',bank:'M2.5 6.5L8 3l5.5 3.5zM3.5 6.5v5M6 6.5v5M10 6.5v5M12.5 6.5v5M2.5 13h11',copy:'M5.5 5.5h7v8h-7zM3.5 10.5v-8h7',clip:'M4 3.5h8v10H4zM6 2.5h4v2H6z',right:'M6 3.5L10.5 8 6 12.5',warn:'M8 2.5l6 10.5H2zM8 6.5v3M8 11.2v.3'};
+const ICON={insights:'M6 13.5h4M6.4 11.6h3.2M8 2.5a4 4 0 0 0-2.4 7.2c.5.4.8 1 .8 1.6h3.2c0-.6.3-1.2.8-1.6A4 4 0 0 0 8 2.5z',key:'M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7M4 7h8v6.5H4zM8 9.6v1.6',widgets:'M3 3h4.2v4.2H3zM8.8 3H13v4.2H8.8zM3 8.8h4.2V13H3zM8.8 8.8H13V13H8.8z',camera:'M2.5 5.5h2.6l1.1-1.6h3.6l1.1 1.6h2.6v7h-11zM8 7.2a2.1 2.1 0 1 0 0 4.2a2.1 2.1 0 1 0 0-4.2z',habits:'M2.5 13.5h11M3.5 11l3-3.2 2.4 1.8L13 4.5M10.5 4.5H13V7',edit:'M10.8 3.2l2 2L6 12H4v-2zM9.6 4.4l2 2',acct:'M2.5 6.5L8 3l5.5 3.5zM3.5 6.5v5M6 6.5v5M10 6.5v5M12.5 6.5v5M2.5 13h11',home:'M2.5 7.5L8 3l5.5 4.5V13a.5.5 0 0 1-.5.5H9.5V10h-3v3.5H3a.5.5 0 0 1-.5-.5z',map:'M8 2.5a5.5 5.5 0 1 0 5.5 5.5H8zM10 1.5v4.5h4.5A4.5 4.5 0 0 0 10 1.5z',bills:'M4 2.5h8v11l-1.6-1-1.2 1-1.2-1-1.2 1-1.2-1L4 13.5zM6 5.5h4M6 8h4M6 10.5h2.5',spend:'M2 4.5h12v7H2zM2 7h12M4.5 9.5h2.5',pay:'M2.5 5h10a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-10zM2.5 5l7.5-2v2M11 9h.5',save:'M8 2.5a5.5 5.5 0 1 0 0 11a5.5 5.5 0 1 0 0-11zM8 5.5a2.5 2.5 0 1 0 0 5a2.5 2.5 0 1 0 0-5z',plan:'M2.5 13.5h11M3.5 8h2v4h-2zM7 5.5h2V12H7zM10.5 3h2v9h-2z',whatif:'M5 2.5v8M5 10.5a1.5 1.5 0 1 0 0 3a1.5 1.5 0 1 0 0-3M11 6a1.5 1.5 0 1 0 0-3a1.5 1.5 0 1 0 0 3M11 6c0 3-4 3-6 4.5',flow:'M2.5 8h3.5M6 8l2.5-3.5h5M6 8l2.5 3.5h5M12 3l1.5 1.5L12 6M12 10l1.5 1.5L12 13',setup:'M2.5 4.5h6M11 4.5h2.5M2.5 8h2M7 8h6.5M2.5 11.5h7.5M12.5 11.5h1M9.5 3v3M5.5 6.5v3M11 10v3',plus:'M8 3.5v9M3.5 8h9',minus:'M3.5 8h9',close:'M4 4l8 8M12 4l-8 8',check:'M3.5 8.5l3 3 6-6.5',back:'M10 3.5L5.5 8l4.5 4.5',down:'M8 2.5v8M4.5 7.5L8 11l3.5-3.5M3 13.5h10',up:'M8 11V3M4.5 6L8 2.5 11.5 6M3 13.5h10',panel:'M3.5 2.5h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1zM6 2.5v11',bank:'M2.5 6.5L8 3l5.5 3.5zM3.5 6.5v5M6 6.5v5M10 6.5v5M12.5 6.5v5M2.5 13h11',copy:'M5.5 5.5h7v8h-7zM3.5 10.5v-8h7',clip:'M4 3.5h8v10H4zM6 2.5h4v2H6z',right:'M6 3.5L10.5 8 6 12.5',warn:'M8 2.5l6 10.5H2zM8 6.5v3M8 11.2v.3'};
 const ic=(k,s)=>`<svg class="i" viewBox="0 0 16 16"${s?` style="width:${s}px;height:${s}px"`:''}><path d="${ICON[k]}"/></svg>`;
-const VIEWS=[['home','Home'],['map','Breakdown'],['bills','Bills'],['acct','Accounts'],['spend','Spending'],['habits','Spending habits'],['pay','Pay'],['save','Savings'],['plan','Forecast'],['whatif','What if'],['flow','Flow'],['widgets','Widgets'],['setup','Settings']];
+const VIEWS=[['home','Home'],['map','Breakdown'],['bills','Bills'],['acct','Accounts'],['spend','Spending'],['habits','Spending habits'],['pay','Pay'],['save','Savings'],['plan','Forecast'],['insights','Insights'],['whatif','What if'],['flow','Flow'],['widgets','Widgets'],['setup','Settings']];
 const VL=Object.fromEntries(VIEWS);
 const CATS={};const PCOL=['#EE8FA8','#F6B79C','#C9B3E3','#A9D6EE'];
 function applyTheme(){const r=document.documentElement;r.classList.toggle('mm-dark',darkMode());r.style.setProperty('color-scheme',darkMode()?'dark':'light','important');}
@@ -454,7 +454,7 @@ function vHome(){const t=T(),TOP=TOPC(),h=today.getHours();const hello=h<12?'Goo
  const done=S.bills.filter(b=>b.done).length;
  const tiles=[['map','Breakdown',`${money(t.bills)}/mo across ${plural(Object.keys(catTotals()).length,'category','categories')}`],['bills','Bills',`${money(t.bills)}/mo · ${plural(S.bills.length,'bill')} · ${done} done`],['acct','Accounts',`${plural(S.accounts.length,'account')} · transfers by person`],['spend','Spending',S.actuals.length?`${money(t.spent)} in ${monthName}`:'No spending entered yet'],['habits','Spending habits','By category, week and tag'],['pay','Pay',`${money(t.inc)}/mo`],['save','Savings',`${money(t.save)}/mo · ${plural(S.buckets.length,'goal')}`],['plan','Forecast',`${S.fc.months}-month outlook`],['whatif','What if',S.scenarios.length?`${plural(S.scenarios.length,'scenario')} saved`:'Test a what-if budget'],['flow','Flow','Every dollar, start to finish'],['setup','Settings',`${plural(S.people.length,'person','people')} · ${plural(S.accounts.length,'account')}`]];
  const fresh=!S.earners.length&&!S.bills.length;const I=t.inc||1;
- return top(hello,`<b class="num">${money(t.left)}</b>left over`,`${esc(S.budgetName)} · ${monthName}`)+myResetNotice()+resetRequestsBlock()+pendingMembersNotice()+(S.mfaJustReset?callout('warn','Two-step sign-in was reset for your account. <button class="lnk" data-go="setup">Set it up again in Settings</button> to keep it protected.'):'')+(fresh?callout('neutral','A fresh start. Add everyone\'s pay under <b>Pay</b>, then your bills under <b>Bills</b>. Or load sample data in <b>Settings</b> to look around.'):statusCallout())+`<div class="homegrid"><div><div class="canvas">${head(`Where ${money(t.inc)} income goes`,'a month')}<div class="sbar">${parts.map(([n,v,c])=>`<i style="width:${v/I*100}%;background:${c}"></i>`).join('')}</div><div class="rows" style="margin-top:6px">${parts.map(([n,v,c])=>`<div class="rowb" style="cursor:default"><i style="background:${c}"></i><span>${n}</span><b class="num">${money(v)}</b><span class="pct num">${Math.round(v/I*100)}%</span></div>`).join('')}</div></div>
+ return top(hello,`<b class="num">${money(t.left)}</b>left over`,`${esc(S.budgetName)} · ${monthName}`)+insightsButton()+myResetNotice()+resetRequestsBlock()+pendingMembersNotice()+(S.mfaJustReset?callout('warn','Two-step sign-in was reset for your account. <button class="lnk" data-go="setup">Set it up again in Settings</button> to keep it protected.'):'')+(fresh?callout('neutral','A fresh start. Add everyone\'s pay under <b>Pay</b>, then your bills under <b>Bills</b>. Or load sample data in <b>Settings</b> to look around.'):statusCallout())+`<div class="homegrid"><div><div class="canvas">${head(`Where ${money(t.inc)} income goes`,'a month')}<div class="sbar">${parts.map(([n,v,c])=>`<i style="width:${v/I*100}%;background:${c}"></i>`).join('')}</div><div class="rows" style="margin-top:6px">${parts.map(([n,v,c])=>`<div class="rowb" style="cursor:default"><i style="background:${c}"></i><span>${n}</span><b class="num">${money(v)}</b><span class="pct num">${Math.round(v/I*100)}%</span></div>`).join('')}</div></div>
  <div class="stats" style="margin-top:12px"><button class="stat" data-go="spend"><small>Spent in ${esc(monthName)}</small><b class="num">${money(t.spent)}</b></button><button class="stat" data-go="save"><small>Saved</small><b class="num">${money(t.have)}</b></button><button class="stat" data-go="bills"><small>Bills done</small><b class="num">${done} of ${S.bills.length}</b></button></div></div>
  <div>${head('To transfer',`${S.bills.filter(b=>!b.done).length} not actioned`)}<div class="list one">${due.map(b=>billRow(b)).join('')||'<p class="empty">Everything is ticked off.</p>'}</div></div></div>
  ${head('Go to')}<div class="tiles">${tiles.map(([k,l,f])=>`<button class="tile" data-go="${k}"><span class="ti">${ic(k,20)}</span><b>${l}</b><small>${f}</small></button>`).join('')}</div>`;}
@@ -737,6 +737,7 @@ function vSetup(){const sec=(id,title,hint,body)=>`<section class="canvas setsec
   ${S.favs.length<6?`<button class="add sm" data-a="add-fav" style="margin-top:8px">${ic('plus',14)} Add a favourite</button>`:'<p class="hintp" style="margin-top:6px">Up to six favourites; the large widget shows the first three.</p>'}
   ${widgetDevicesBlock()}`)}
  ${sec('look','Appearance','This device only',`<div class="fld"><span class="lbl">Theme</span><div class="seg2"><button data-theme-set="light" aria-pressed="${S.theme==='light'}">Light</button><button data-theme-set="dark" aria-pressed="${S.theme==='dark'}">Dark</button><button data-theme-set="auto" aria-pressed="${S.theme==='auto'}">Match device</button></div></div>
+  <div class="toggle"><span>Insight of the day<small>Shows one idea from Insights when the app opens.</small></span><button class="sw" data-iotdset aria-pressed="${!iotdOff()}" aria-label="Insight of the day"></button></div>
   <div class="fld"><span class="lbl">Round menu button on the</span><div class="seg2"><button data-hand="left" aria-pressed="${S.hand==='left'}">Left</button><button data-hand="right" aria-pressed="${S.hand==='right'}">Right</button></div></div>
   <div class="fld" style="margin:0"><span class="lbl">Branding</span><p class="hintp" style="margin:0">${BRAND.light||BRAND.dark?`Logo found: ${[BRAND.light&&'brand/logo.png',BRAND.dark&&'brand/logo-on-dark.png'].filter(Boolean).join(' and ')}.`:'No logo yet. Add brand/logo.png to your GitHub repo (and optionally brand/logo-on-dark.png) and it appears on the sign-in screen and in the menu.'}</p></div>`)}
  ${sec('account','Account and security',`Signed in as ${email}`,`<div class="fld"><span class="lbl">Sign out automatically after inactivity</span><div class="stepper"><button data-idle="-5" aria-label="Less">${ic('minus')}</button><input type="text" readonly value="${idle} minutes${idle===15?' (default)':''}" aria-label="Minutes"><button data-idle="5" aria-label="More">${ic('plus')}</button></div><p class="hintp" style="margin-top:6px">Applies to this device only.${bioOn?` With ${esc(B.label)} unlock on, the app locks instead of signing you out.`:''}</p></div>
@@ -901,12 +902,159 @@ async function houseAction(a,t){const id=t&&t.dataset?t.dataset.id:null;
   await loadLedgerFromServer();S.trash=null;S.versions=null;await houseAction('undo-load');return toast('Restored.');}
  if(a==='ver-restore'){S.confirm={ver:+id};return render();}}
 
+/* ---------- Insights: your numbers, and ideas backed by peer-reviewed research ----------
+   Every idea links to a peer-reviewed study, with the kind of evidence stated plainly
+   (randomised experiment, natural experiment, lab experiments, or an association only).
+   Popular rules of thumb that aren't research findings (e.g. "50/30/20") are left out. */
+const RESEARCH={
+ madrian:{who:'Madrian & Shea (2001)',title:'The power of suggestion: Inertia in 401(k) participation and savings behavior',where:'Quarterly Journal of Economics 116(4), 1149–1187',url:'https://doi.org/10.1162/003355301753265543',kind:'Natural experiment',
+  found:'When a US employer switched its retirement plan from opt-in to automatic enrolment, participation rose sharply, and most people kept the default contribution. Later studies have found similar effects.'},
+ thaler:{who:'Thaler & Benartzi (2004)',title:'Save More Tomorrow: Using behavioral economics to increase employee saving',where:'Journal of Political Economy 112(S1), S164–S187',url:'https://econpapers.repec.org/RePEc:ucp:jpolec:v:112:y:2004:i:s1:p:s164-s187',kind:'Field programme (not randomised)',
+  found:'Most employees offered a plan that committed future pay rises to saving joined it, and stayed in through later raises. People chose who joined, so part of the difference may come from who they were.'},
+ sussman:{who:'Sussman & Alter (2012)',title:'The exception is the rule: Underestimating and overspending on exceptional expenses',where:'Journal of Consumer Research 39(4), 800–814',url:'https://doi.org/10.1086/665833',kind:'Seven studies, mostly experiments',
+  found:'People budget ordinary expenses fairly well but underestimate one-off and irregular ones, because each feels like a rare exception. Thinking of them as one group reduced overspending.'},
+ peetz:{who:'Peetz & Buehler (2009)',title:'Is there a budget fallacy? The role of savings goals in the prediction of personal spending',where:'Personality and Social Psychology Bulletin 35(12), 1579–1591',url:'https://pubmed.ncbi.nlm.nih.gov/19713568/',kind:'Four studies with students',
+  found:'People predicted they would spend substantially less in the coming week than they actually did, or than they had spent the week before.'},
+ gjertson:{who:'Gjertson (2016)',title:'Emergency saving and household hardship',where:'Journal of Family and Economic Issues 37(1), 1–17',url:'https://doi.org/10.1007/s10834-014-9434-z',kind:'Longitudinal survey (association)',
+  found:'Lower-income households that reported saving for emergencies were less likely to face hardships, such as food insecurity or having a phone cut off, three years later. This shows an association, not proof of cause.'},
+ ruberton:{who:'Ruberton, Gladstone & Lyubomirsky (2016)',title:'How your bank balance buys happiness: The importance of “cash on hand” to life satisfaction',where:'Emotion 16(5), 575–580',url:'https://doi.org/10.1037/emo0000184',kind:'Bank data and survey, 585 people (association)',
+  found:'Among UK bank customers, the money readily available in accounts predicted life satisfaction, through people feeling better about their finances, beyond income, investments and debt.'},
+ dellavigna:{who:'DellaVigna & Malmendier (2006)',title:'Paying not to go to the gym',where:'American Economic Review 96(3), 694–719',url:'https://doi.org/10.1257/aer.96.3.694',kind:'Field data from three health clubs',
+  found:'Members on monthly plans paid more per visit than a pay-as-you-go option would have cost, and often kept paying for months after they had stopped going.'},
+ amar:{who:'Amar, Ariely, Ayal, Cryder & Rick (2011)',title:'Winning the battle but losing the war: The psychology of debt management',where:'Journal of Marketing Research 48(SPL), S38–S50',url:'https://doi.org/10.1509/jmkr.48.SPL.S38',kind:'Lab experiments with real payoffs',
+  found:'People tended to pay off their smallest debts first, even when larger ones carried higher interest, and so ended up owing more overall.'},
+ dai:{who:'Dai, Milkman & Riis (2014)',title:'The fresh start effect: Temporal landmarks motivate aspirational behavior',where:'Management Science 60(10), 2563–2582',url:'https://doi.org/10.1287/mnsc.2014.1901',kind:'Three archival field studies',
+  found:'People were more likely to start working on goals, such as going to the gym, just after a "new beginning": the start of a week, month or year, or a birthday.'},
+ olson:{who:'Olson, Rick, Small & Finkel (2023)',title:'Common cents: Bank account structure and couples’ relationship dynamics',where:'Journal of Consumer Research 50(4), 704–721',url:'https://doi.org/10.1093/jcr/ucad020',kind:'Randomised experiment, 230 couples over 2 years',
+  found:'Engaged and newly married couples randomly asked to open a joint account kept higher relationship quality over two years than couples asked to keep separate accounts, partly through feeling more aligned on money.'},
+ soman:{who:'Soman & Cheema (2011)',title:'Earmarking and partitioning: Increasing saving by low-income households',where:'Journal of Marketing Research 48(SPL), S14–S22',url:'https://www.russellsage.org/sites/default/files/u137/jmr-C-s014-s021-online.pdf',kind:'Field experiment, low-income households in India',
+  found:'Setting money aside for a named purpose, and splitting it into separate parts, increased how much households saved. Other studies find labelling helps some goals more than others.'}
+};
+// Spending entries per calendar month, newest last.
+function monthlySpending(n){const out=[];const d=new Date(today.getFullYear(),today.getMonth(),1);
+ for(let i=n-1;i>=0;i--){const m=new Date(d.getFullYear(),d.getMonth()-i,1);const key=ymd(m).slice(0,7);
+  out.push({key,label:m.toLocaleDateString('en-AU',{month:'short'}),total:sum(S.actuals.filter(a=>(a.date||'').startsWith(key)),a=>a.a),count:S.actuals.filter(a=>(a.date||'').startsWith(key)).length});}
+ return out;}
+const pctS=(x,d)=>(x!=null&&isFinite(x))?`${(x*100).toFixed(d!=null?d:(Math.abs(x)<0.1&&x!==0?1:0))}%`:'–';
+function insightFigures(){const t=T();const inc=t.inc;
+ const balance=sum(S.buckets,b=>b.start);
+ const subs=S.bills.filter(b=>b.c==='SUBSCRIPTIONS');const yearly=S.bills.filter(b=>b.f==='yearly');const loans=S.bills.filter(b=>b.c==='LOANS');
+ const months=monthlySpending(6);const cur=months[months.length-1];const past=months.slice(0,-1).filter(m=>m.count>0);
+ const dim=new Date(today.getFullYear(),today.getMonth()+1,0).getDate(),day=today.getDate();
+ const spendCats=new Set(S.actuals.filter(a=>past.concat([cur]).some(m=>(a.date||'').startsWith(m.key))).map(a=>a.c));
+ const bud=catTotals();const spendBudget=sum([...spendCats],c=>bud[c]||0);
+ const avgPast=past.length?sum(past.slice(-3),m=>m.total)/Math.min(3,past.length):null;
+ const goals=S.buckets.filter(b=>b.target>b.start).map(b=>{const left=b.target-b.start;const mths=b.m>0?Math.ceil(left/b.m):null;const when=mths?new Date(today.getFullYear(),today.getMonth()+mths,1):null;return{b,left,mths,when};});
+ return{t,inc,balance,bufferMonths:t.bills>0?balance/t.bills:null,savingsRate:inc>0?t.save/inc:null,billsShare:inc>0?t.bills/inc:null,leftShare:inc>0?t.left/inc:null,
+  subs,subsMonthly:sum(subs,moB),yearly,yearlyTotal:sum(yearly,b=>b.a),loans,loansMonthly:sum(loans,moB),
+  months,cur,past,avgPast,pace:cur.count&&day>=3?cur.total/day*dim:null,day,dim,spendBudget,goals,
+  unsorted:S.actuals.filter(a=>a.c==='UNSORTED'&&(a.date||'').startsWith(cur.key)).length};}
+const IDEA_CATS={save:{label:'Saving',color:'#BFE6D3'},spend:{label:'Bills & spending',color:'#FAD7BE'},debt:{label:'Debt',color:'#DCCDF1'},shared:{label:'Shared money',color:'#C9DDF4'},habit:{label:'Habits',color:'#F3E5AE'}};
+const IDEA_CAT_OF={auto:'save',buffer:'save',label:'save',yearly:'spend',actual:'spend',subs:'spend',loans:'debt',couple:'shared',fresh:'habit'};
+function insightIdeas(F){const I=[],m=v=>money(v);
+ if(F.inc>0)I.push({id:'auto',title:'Make saving automatic on payday',
+  yours:F.t.save>0?`You plan to put ${m(F.t.save)} a month into savings: ${pctS(F.savingsRate)} of take-home pay.`:'No monthly savings amount is set yet.',
+  todo:'Set up scheduled transfers into each savings account for the day after pay lands, so saving happens before spending. When pay goes up, decide now to send part of the rise to savings.',
+  refs:['madrian','thaler'],rank:F.t.save>0?3:1});
+ if(F.t.bills>0)I.push({id:'buffer',title:'Keep a cash buffer for surprises',
+  yours:F.balance>0?`Your savings balances add up to ${m(F.balance)}, about ${F.bufferMonths.toFixed(1)} months of your bills.`:'Your savings goals don\'t have any balance yet.',
+  todo:'Keep one easy-to-reach savings goal just for emergencies, separate from goals like holidays. Even a small buffer helps, so start with an amount that feels achievable.',
+  refs:['gjertson','ruberton'],rank:F.bufferMonths!=null&&F.bufferMonths<1?0:4});
+ if(F.yearly.length)I.push({id:'yearly',title:'Spread yearly and one-off costs across the year',
+  yours:`${F.yearly.length===1?'One yearly bill comes':plural(F.yearly.length,'yearly bill')+' add up'} to ${m(F.yearlyTotal)} a year, which is ${m(F.yearlyTotal/12)} a month to set aside.`,
+  todo:'Move the monthly amount into a bills or "irregular costs" account each pay, so rego, insurance and rates are already covered when they arrive. Add a line for things that "never" happen (gifts, repairs, vet), because together they usually do.',
+  refs:['sussman'],rank:2});
+ if(F.past.length||F.cur.count){const lines=[];
+  if(F.avgPast!=null)lines.push(`over ${Math.min(3,F.past.length)===1?'the last month with entries':'the last '+Math.min(3,F.past.length)+' months'} you spent ${m(F.avgPast)} a month on average${F.spendBudget>0?`, against ${m(F.spendBudget)} budgeted in those categories`:''}`);
+  if(F.pace!=null)lines.push(`${monthName} is on track for about ${m(F.pace)}`);
+  I.push({id:'actual',title:'Budget from what you actually spend',yours:lines.length?lines.join('; ').replace(/^./,c=>c.toUpperCase())+'.':'Not enough spending recorded yet to compare.',
+   todo:'When you set or review a spending budget, start from your real average in Spending habits rather than what you hope to spend, then trim from there.',
+   refs:['peetz'],rank:F.avgPast!=null&&F.spendBudget>0&&F.avgPast>F.spendBudget*1.05?1:5});}
+ if(F.subs.length)I.push({id:'subs',title:'Review subscriptions you might not be using',
+  yours:`${F.subs.length===1?'One subscription costs':plural(F.subs.length,'subscription')+' cost'} ${m(F.subsMonthly)} a month, or ${m(F.subsMonthly*12)} a year.`,
+  todo:'Once or twice a year, go through each one and ask when you last used it. Cancel or pause the ones you wouldn\'t sign up for again today.',
+  refs:['dellavigna'],rank:6});
+ if(F.loans.length)I.push({id:'loans',title:'Put extra repayments on the highest-interest debt',
+  yours:`${F.loans.length===1?'One loan repayment comes':plural(F.loans.length,'loan repayment')+' come'} to ${m(F.loansMonthly)} a month${F.inc>0?` (${pctS(F.loansMonthly/F.inc)} of take-home pay)`:''}.`,
+  todo:'Keep paying the minimum on everything, and send any extra to the debt with the highest interest rate, even if a smaller balance is tempting to clear first. Free help: National Debt Helpline, 1800 007 007.',
+  refs:['amar'],rank:3});
+ if(S.people.length>=2)I.push({id:'couple',title:'Manage shared money together',
+  yours:`${plural(S.people.length,'person','people')} share this budget.`,
+  todo:'Pooling shared costs (a joint account, or the transfers on the Accounts page) and agreeing on goals together can help couples feel more aligned about money. What suits each household differs.',
+  refs:['olson'],rank:8});
+ if(S.buckets.length===0||S.buckets.some(b=>!(b.target>0)))I.push({id:'label',title:'Give every saving goal a name and a target',
+  yours:S.buckets.length?`${plural(S.buckets.filter(b=>!(b.target>0)).length,'goal')} ${S.buckets.filter(b=>!(b.target>0)).length===1?'has':'have'} no target amount.`:'You don\'t have any savings goals yet.',
+  todo:'Add each goal on the Savings page with a clear name and target, such as "Emergency fund" or "Japan trip", and keep its money separate from everyday spending.',
+  refs:['soman'],rank:2});
+ if(F.day<=7||today.getMonth()===0)I.push({id:'fresh',title:today.getMonth()===0?'A new year is a good moment to reset':'A new month is a good moment to reset',
+  yours:`It's ${F.day<=7?'the first week of '+monthName:monthName}.`,
+  todo:'Use it to change one thing: raise a savings transfer, cancel a subscription, or set a new goal. Small, specific changes are easier to keep.',
+  refs:['dai'],rank:7});
+ return I.map(it=>Object.assign(it,{cat:IDEA_CAT_OF[it.id]||'habit'})).sort((a,b)=>a.rank-b.rank);}
+function refCard(k){const r=RESEARCH[k];return `<div class="refc"><p>${esc(r.found)}</p><p class="cite"><b>${esc(r.who)}.</b> ${esc(r.title)}. <i>${esc(r.where)}</i>.</p><div class="refm"><span class="pill ev">${esc(r.kind)}</span><a class="lnk" href="${esc(r.url)}" target="_blank" rel="noopener" data-ext="${esc(r.url)}">Read the study ${ic('right',12)}</a></div></div>`;}
+// Bubbles that fill to their value (savings buffer: against one year of bills).
+const fillMinis=items=>`<div class="minis">${items.map(([l,v,frac,fill,col,hint])=>{const p=Math.max(0,Math.min(1,+frac||0))*100;return `<div class="mini pfill" style="--p:${p.toFixed(1)}%;--fill:${fill}" title="${esc(hint||l+': '+v)}"><small>${l}</small><b class="num"${col?` style="color:${col}"`:''}>${v}</b></div>`;}).join('')}</div>`;
+function vInsights(){const F=insightFigures(),ideas=insightIdeas(F);const mx=Math.max(1,...F.months.map(x=>x.total));
+ const goalRows=F.goals.map(g=>`<div class="hbar"><span>${esc(g.b.n)}</span><div><i style="width:${Math.min(100,g.b.target>0?g.b.start/g.b.target*100:0)}%;background:#F7CAA3"></i></div><b class="num">${g.mths?`${g.when.toLocaleDateString('en-AU',{month:'short',year:'numeric'})}`:'No monthly amount'}</b></div>`).join('');
+ return top('Insights',F.savingsRate!=null?`<b class="num">${pctS(F.savingsRate)}</b>of pay saved`:null,'Your numbers, and ideas backed by research')+
+ (F.inc>0?fillMinis([['Saving',pctS(F.savingsRate),F.savingsRate,'#BFE6D3'],['Bills',pctS(F.billsShare),F.billsShare,'#FAD7BE'],['Left over',pctS(F.leftShare),F.leftShare,'#F7C6D2',F.t.left<0?'var(--red)':null],['Savings buffer',F.bufferMonths!=null?`${F.bufferMonths.toFixed(1)} mo`:'–',F.bufferMonths!=null?F.bufferMonths/12:0,'#C9DDF4',null,'Filled against a year of bills']])
+  :callout('neutral','Add everyone\'s pay under <b>Pay</b> to see your saving rate and other figures.'))+
+ `<div class="figrid">
+  <section class="figcol">${head('Spending by month','last 6 months')}<div class="canvas">${F.months.map(x=>`<div class="hbar"><span>${esc(x.label)}${x.key===F.cur.key?' (so far)':''}</span><div><i style="width:${x.total/mx*100}%;background:#F7A3B6"></i></div><b class="num">${money(x.total)}</b></div>`).join('')}
+   ${F.pace!=null?`<p class="hintp" style="margin:8px 0 0">At this pace, ${esc(monthName)} will end around <b>${money(F.pace)}</b>${F.avgPast!=null?` (recent average ${money(F.avgPast)})`:''}.</p>`:''}${F.unsorted?`<p class="hintp" style="margin:6px 0 0">${plural(F.unsorted,'entry','entries')} this month ${F.unsorted===1?'is':'are'} still Unsorted. <button class="lnk" data-go="spend">Sort them</button></p>`:''}</div></section>
+  <section class="figcol">${head('Committed each month','')}<div class="canvas">
+   <div class="frow2"><span>Subscriptions</span><b class="num">${money(F.subsMonthly)}</b><small>${money(F.subsMonthly*12)} a year</small></div>
+   <div class="frow2"><span>Yearly bills, set aside</span><b class="num">${money(F.yearlyTotal/12)}</b><small>${money(F.yearlyTotal)} a year</small></div>
+   <div class="frow2"><span>Loan repayments</span><b class="num">${money(F.loansMonthly)}</b><small>${F.inc>0?pctS(F.loansMonthly/F.inc)+' of pay':''}</small></div>
+   <div class="frow2"><span>Saved so far</span><b class="num">${money(F.balance)}</b><small>across ${plural(S.buckets.length,'goal')}</small></div></div></section>
+ </div>
+ ${F.goals.length?`${head('When goals will be reached','at the current monthly amount')}<div class="canvas goalcv">${goalRows}</div>`:''}
+ ${head('Ideas for your budget',`${ideas.length} based on your numbers`)}
+ <div class="ideacats">${Object.keys(IDEA_CATS).filter(k=>ideas.some(i=>i.cat===k)).map(k=>`<span class="ideacat" style="--tint:${IDEA_CATS[k].color}"><i></i>${IDEA_CATS[k].label} <b class="num">${ideas.filter(i=>i.cat===k).length}</b></span>`).join('')}</div>
+ ${[...new Set(ideas.map(i=>i.cat))].map(k=>`<div class="ideagrp"><h3 class="ideagh" style="--tint:${IDEA_CATS[k].color}"><i></i>${IDEA_CATS[k].label}</h3><div class="ideas">${ideas.filter(i=>i.cat===k).map(it=>`<article class="idea" style="--tint:${IDEA_CATS[k].color}"><span class="ideatag">${IDEA_CATS[k].label}</span><h3>${esc(it.title)}</h3><p class="yours">${it.yours}</p><p>${esc(it.todo)}</p><details><summary>The research</summary>${it.refs.map(refCard).join('')}</details></article>`).join('')}</div></div>`).join('')}
+ <p class="note">General information, not personal financial advice. Studies describe averages in the groups they studied, often outside Australia, so results can differ for your household. For advice about your situation, see a licensed financial adviser, or free government guidance at moneysmart.gov.au.</p>`;}
+
+/* ---------- Insight of the day: shown when the app opens ---------- */
+const IDEA_SNIP={auto:['Saving that happens automatically tends to stick. When one employer made saving the default, far more people saved.','madrian'],
+ buffer:['Households with even a small emergency fund were less likely to face hardship in the years that followed.','gjertson'],
+ yearly:['People budget everyday costs well, but underestimate one-off and irregular ones, which add up.','sussman'],
+ actual:['Most of us expect to spend less next week than we actually do. Your real average is the better guide.','peetz'],
+ subs:['People often keep paying for memberships long after they stop using them.','dellavigna'],
+ loans:['Paying the highest-interest debt first costs less overall, yet most people start with the smallest.','amar'],
+ couple:['In one study, couples asked to share a joint account kept higher relationship quality over two years.','olson'],
+ label:['Setting money aside for a named purpose helped households save more.','soman'],
+ fresh:['People are more likely to start on a goal at a fresh start, like a new month or year.','dai']};
+const IOTD_ORDER=['auto','buffer','yearly','actual','subs','loans','label','couple','fresh'];
+const iotdOff=()=>{try{return localStorage.getItem('mm-iotd-off')==='1';}catch(e){return false;}};
+function insightOfTheDay(){const ideas=insightIdeas(insightFigures()).filter(i=>IDEA_SNIP[i.id]);if(!ideas.length)return null;
+ ideas.sort((a,b)=>IOTD_ORDER.indexOf(a.id)-IOTD_ORDER.indexOf(b.id));
+ const day=Math.floor((Date.UTC(today.getFullYear(),today.getMonth(),today.getDate()))/864e5);return ideas[day%ideas.length];}
+let iotdShownThisLoad=false;
+function showInsightOfTheDay(force){
+ if((!force&&(iotdShownThisLoad||iotdOff()))||document.getElementById('iotd'))return;
+ const it=insightOfTheDay();if(!it)return;iotdShownThisLoad=true;
+ const [snip,ref]=IDEA_SNIP[it.id],r=RESEARCH[ref],cat=IDEA_CATS[it.cat]||IDEA_CATS.habit;
+ const el=document.createElement('div');el.id='iotd';el.className='iotd';el.setAttribute('role','dialog');el.setAttribute('aria-modal','true');el.setAttribute('aria-labelledby','iotd-t');
+ el.innerHTML=`<i class="orb o1"></i><i class="orb o2"></i><i class="orb o3"></i><div class="iotd-in" style="--tint:${cat.color}">
+  <span class="iotd-k">Insight of the day · ${esc(cat.label)}</span>
+  <h2 id="iotd-t">${esc(it.title)}</h2>
+  <p class="iotd-s">${esc(snip)}</p>
+  <p class="iotd-r">${esc(r.who)}, ${esc(r.where.split(' ')[0]==='Journal'?r.where.replace(/ \d.*$/,''):r.where.replace(/ \d.*$/,''))}</p>
+  <div class="iotd-b"><button class="pbtn" data-iotd="go">See insights</button><button class="iotd-skip" data-iotd="close">Continue</button></div></div>`;
+ document.body.appendChild(el);requestAnimationFrame(()=>el.classList.add('on'));
+ const close=go2=>{el.classList.remove('on');setTimeout(()=>el.remove(),250);document.removeEventListener('keydown',esc2);if(go2)go('insights');};
+ const esc2=e=>{if(e.key==='Escape')close(false);};document.addEventListener('keydown',esc2);
+ el.addEventListener('click',e=>{const b=e.target.closest('[data-iotd]');if(b)close(b.dataset.iotd==='go');});
+ setTimeout(()=>{const b=el.querySelector('[data-iotd=go]');b&&b.focus();},60);}
+
+function insightsButton(){let n=0;try{n=insightIdeas(insightFigures()).length;}catch(e){}if(!n)return '';const it=insightOfTheDay();
+ return `<button class="insbtn" data-go="insights"><span class="ib">${ic('insights',18)}</span><span class="t"><b>Insights</b><small>${it?'Today: '+esc(it.title):plural(n,'idea')+' for your budget'}</small></span>${ic('right',14)}</button>`;}
 /* ---------- rendering ---------- */
-const RENDER={widgets:vWidgets,habits:vHabits,home:vHome,map:vMap,bills:vBills,acct:vAcct,spend:vSpend,pay:vPay,save:vSave,plan:vPlan,whatif:vWhatif,flow:vFlow,setup:vSetup};
+const RENDER={insights:vInsights,widgets:vWidgets,habits:vHabits,home:vHome,map:vMap,bills:vBills,acct:vAcct,spend:vSpend,pay:vPay,save:vSave,plan:vPlan,whatif:vWhatif,flow:vFlow,setup:vSetup};
 const figRO=new ResizeObserver(es=>es.forEach(e=>{const f=FIG[e.target.dataset.fig];f&&f(e.target);}));
 function render(){figRO.disconnect();const ae=document.activeElement,fk=ae&&ae.dataset&&ae.dataset.bf?`[data-bf="${CSS.escape(ae.dataset.bf)}"][data-id="${CSS.escape(ae.dataset.id)}"]`:null;$('app').innerHTML=RENDER[S.view]();if(fk){const n=document.querySelector(fk);if(n){n.focus();if(n.select&&n.tagName==='INPUT')n.select();}}
  const nb=k=>`<button class="nav" data-go="${k}" aria-current="${S.view===k?'page':'false'}" title="${VL[k]}">${ic(k,18)}<span>${VL[k]}</span></button>`;
- $('side').innerHTML=`<div class="side-top"><div class="brand"><span class="brand-logo-slot side-logo" data-bg="${darkMode()?'dark':'light'}"></span><b>Money Manifest</b><small>${esc(S.budgetName)}</small></div><button class="ptog" data-collapse aria-label="Close menu">${ic('panel',17)}</button></div><div class="slab">Overview</div>${nb('home')}${nb('map')}<div class="slab">Money</div>${['pay','bills','acct','spend','habits'].map(nb).join('')}<div class="slab">Saving</div>${['save','plan'].map(nb).join('')}<div class="slab">Planning</div>${['whatif','flow'].map(nb).join('')}<div class="slab">App</div>${nb('widgets')}${nb('setup')}<div class="user"><span>${esc((session&&session.user&&session.user.email)||'')}<small id="saveNote" class="${SYNC_NOTE.err?'err':''}">${esc(SYNC_NOTE.text)}</small></span><button class="lnk" data-a="privacy">Privacy</button></div>`;
+ $('side').innerHTML=`<div class="side-top"><div class="brand"><span class="brand-logo-slot side-logo" data-bg="${darkMode()?'dark':'light'}"></span><b>Money Manifest</b><small>${esc(S.budgetName)}</small></div><button class="ptog" data-collapse aria-label="Close menu">${ic('panel',17)}</button></div><div class="slab">Overview</div>${nb('home')}${nb('map')}<div class="slab">Money</div>${['pay','bills','acct','spend','habits'].map(nb).join('')}<div class="slab">Saving</div>${['save','plan','insights'].map(nb).join('')}<div class="slab">Planning</div>${['whatif','flow'].map(nb).join('')}<div class="slab">App</div>${nb('widgets')}${nb('setup')}<div class="user"><span>${esc((session&&session.user&&session.user.email)||'')}<small id="saveNote" class="${SYNC_NOTE.err?'err':''}">${esc(SYNC_NOTE.text)}</small></span><button class="lnk" data-a="privacy">Privacy</button></div>`;
  applyBrandLogo();if(S.mfa.state==='enrol'&&$('mfa-qr'))$('mfa-qr').src=S.mfa.qr;
  if(S.view==='map'){const keep=home&&home.stack().map(n=>n.key);home=Burst($('hsvg'),$('hctr'),{valueOnly:true,root:homeTree(),path:keep,onLeaf:leaf,onChange:homeSide});homeSide(home.stack());}else home=null;
  document.querySelectorAll('[data-fig]').forEach(el=>figRO.observe(el));fitSelects();
@@ -916,7 +1064,7 @@ function render(){figRO.disconnect();const ae=document.activeElement,fk=ae&&ae.d
 /* ---------- round thumb menu ---------- */
 function menuTree(){const sec=k=>({key:k,label:VL[k],icon:k,value:1,color:'',fill:S.view===k?'color-mix(in srgb,var(--sky) 55%,var(--panel))':'var(--panel)',tc:'var(--ink)',leaf:{go:k}});
  const grp=(key,label,ks,mix)=>({key,label,value:ks.length,fill:`color-mix(in srgb,var(--pri) ${mix}%,var(--mid))`,tc:'var(--onpri)',color:'',children:ks.map(sec)});
- return{key:'m',label:'Close',big:'',hint:'',children:[grp('g-money','Money',['pay','bills','acct','spend','habits'],100),grp('g-save','Saving',['save','plan'],75),grp('g-plan','Planning',['whatif','flow'],100),grp('g-app','Overview',['home','map','widgets','setup'],75)]};}
+ return{key:'m',label:'Close',big:'',hint:'',children:[grp('g-money','Money',['pay','bills','acct','spend','habits'],100),grp('g-save','Saving',['save','plan','insights'],75),grp('g-plan','Planning',['whatif','flow'],100),grp('g-app','Overview',['home','map','widgets','setup'],75)]};}
 let menu=null;
 function setMenu(open){document.body.classList.toggle('menu',open);$('fab').setAttribute('aria-expanded',open);$('fab').setAttribute('aria-label',open?'Close menu':'Open menu');
  if(open){if(!menu)menu=Burst($('msvg'),$('mctr'),{root:menuTree(),radii:[.28,.52,1],onLeaf:leaf,onCentre:()=>setMenu(false),backText:'Back'});else{menu.go(0);menu.redraw();}}}
@@ -1024,6 +1172,8 @@ let hold=null;
 document.addEventListener('pointerdown',e=>{const b=e.target.closest('[data-step]');if(!b)return;e.preventDefault();const k=b.dataset.step,dir=+b.dataset.d,st=+b.dataset.st;bump(k,dir,st);let n=0;hold=setTimeout(function rep(){bump(k,dir,st);n++;hold=setTimeout(rep,n>10?40:90)},420);});
 ['pointerup','pointercancel','pointerleave'].forEach(t=>document.addEventListener(t,()=>{clearTimeout(hold);hold=null},true));
 document.addEventListener('click',e=>{
+ // Links to research: in the iPhone/Mac app, open in the in-app browser sheet.
+ const ext=e.target.closest('a[data-ext]');if(ext){const B=isNativeApp()&&nativePlugin('Browser');if(B){e.preventDefault();B.open({url:ext.dataset.ext}).catch(()=>{});}return;}
  const fn=e.target.closest('.fnode');if(fn){S.flow.sel=fn.dataset.node;return render();}
  const t=e.target.closest('button,tr.row,#scrim');if(!t||t.closest('svg'))return;const ds=t.dataset;
  if(t.id==='fab')return setMenu(!document.body.classList.contains('menu'));
@@ -1078,6 +1228,7 @@ document.addEventListener('click',e=>{
  if(ds.creset!==undefined){const k=Object.keys(CATS)[+ds.creset];CATS[k]=defaultCatColor(k);return render();}
  if(ds.cdel!==undefined)return deleteCategory(Object.keys(CATS)[+ds.cdel]);
  if(ds.themeSet){S.theme=ds.themeSet;LSset('mm-theme',S.theme);applyTheme();return render();}
+ if('iotdset' in ds){try{localStorage.setItem('mm-iotd-off',iotdOff()?'0':'1');}catch(e){}return render();}
  if(ds.hand){S.hand=ds.hand;LSset('mm-hand',S.hand);document.body.classList.toggle('lefty',S.hand==='left');return render();}
  if(ds.idle){const v=Math.min(60,Math.max(5,idleMinutes()+ +ds.idle));LSset(IDLE_KEY,String(v));markActive(true);return render();}
  if('bio' in ds){return toggleBiometric();}
@@ -2337,8 +2488,11 @@ async function boot(){
     render();
     syncWidgets();
     addPendingWidgetEntries();
+    const linkWaiting = !!pendingLink;
     runPendingLink();
     loadResets(true);
+    // Insight of the day, once per app start (Settings → Appearance turns it off).
+    if(!linkWaiting && !S.mfaShowCodesOnStart) setTimeout(()=> showInsightOfTheDay(), 350);
     loadHouseholdExtras(true);
     if(S.mfaShowCodesOnStart){
       // Just set up two-step sign-in because the household requires it: show recovery codes.
